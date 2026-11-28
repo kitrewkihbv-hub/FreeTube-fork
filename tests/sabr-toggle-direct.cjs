@@ -53,8 +53,8 @@ async function testIosWire() {
   assert.equal(requests[0].headers.get('authorization'), null)
   assert.match(source, /if \(!enableSabr && process\.env\.IS_ELECTRON\)/)
   assert.match(source, /if \(enableSabr && info\.streaming_data\.server_abr_streaming_url\)/)
-  assert.match(source, /if \(enableSabr && playerFallbackStage < 1 && accountClient/)
-  assert.match(source, /if \(enableSabr && selectedPlayer === 'web' && playerFallbackStage < 2/)
+  assert.match(source, /createPlayerRequestBody\(id, player\.signature_timestamp, contentPoToken, 'WEB'\)/)
+  assert.doesNotMatch(source, /createAuthenticatedEmbeddedVideoSession/)
 }
 async function testSettingPersistence() {
   const source = fs.readFileSync('src/renderer/store/modules/settings.js', 'utf8')

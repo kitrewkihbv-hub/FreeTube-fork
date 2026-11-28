@@ -159,11 +159,9 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
   let webContentsView
 
   try {
-    if (proxyUrl) {
-      await theSession.setProxy({
-        proxyRules: proxyUrl
-      })
-    }
+    // This reused private session must follow system VPN/proxy settings when
+    // the explicit app proxy is removed, rather than retaining a stale proxy.
+    await theSession.setProxy(proxyUrl ? { proxyRules: proxyUrl } : { mode: 'system' })
 
     webContentsView = new WebContentsView({
       webPreferences: {
@@ -179,6 +177,7 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
     })
 
     webContentsView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    webContentsView.webContents.on('will-navigate', (event) => event.preventDefault())
 
     webContentsView.webContents.setAudioMuted(true)
     webContentsView.setBounds({
@@ -190,9 +189,21 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
 
     webContentsView.webContents.debugger.attach()
 
-    await webContentsView.webContents.loadURL('data:text/html,<!DOCTYPE html><html lang="en"><head><title></title></head><body></body></html>', {
-      baseURLForDataURL: 'https://www.youtube.com/'
-    })
+    // Use a real YouTube origin in this isolated, offscreen, sandboxed session.
+    // It has no access to the main session's account cookies or local storage.
+    let timeout
+    try {
+      await Promise.race([
+        webContentsView.webContents.loadURL('https://www.youtube.com/'),
+        new Promise((resolve, reject) => { timeout = setTimeout(() => reject(new Error('YouTube challenge page timed out')), 20000) })
+      ])
+    } finally {
+      clearTimeout(timeout)
+    }
+
+    if (new URL(webContentsView.webContents.getURL()).origin !== 'https://www.youtube.com') {
+      throw new Error('YouTube challenge page redirected to a different origin')
+    }
 
     await webContentsView.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
       width: 1920,
@@ -211,7 +222,15 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
 
     const script = cachedScript.replace('FT_PARAMS', `${JSON.stringify(videoId)},${context},${initialAttestationData},${ytConfig},${JSON.stringify(forceNewChallenge)}`)
 
-    return await webContentsView.webContents.executeJavaScript(script)
+    let mintTimeout
+    try {
+      return await Promise.race([
+        webContentsView.webContents.executeJavaScript(script),
+        new Promise((resolve, reject) => { mintTimeout = setTimeout(() => reject(new Error('YouTube proof generation timed out')), 30000) })
+      ])
+    } finally {
+      clearTimeout(mintTimeout)
+    }
   } finally {
     if (webContentsView) {
       webContentsView.webContents.close({ waitForBeforeUnload: false })

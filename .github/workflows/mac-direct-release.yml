@@ -75,9 +75,9 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Player Settings now has an Enable SABR streaming switch (on by default). The choice is saved and applies to the next local-API video or player reload. With it off, MacTube tries anonymous iOS and Android VR direct streams and then the anonymous Web response. If there is no usable direct stream, it reports that instead of silently using SABR. Live streams use existing HLS/DASH when available. The TV OAuth account session remains available for account features and optional history reporting; those reports are not guaranteed.
+          Experimental Build 42 mints a fresh video-bound Web proof in an isolated offscreen Electron YouTube context, then requests an anonymous Web player response with the same visitor and proof. SABR receives that proof in its existing protobuf payload. Console diagnostics report locally observed matching and token length, not the token or visitor value; matching does not prove YouTube accepts it. A real YouTube page runs in a temporary sandboxed session without the app account cookies; its data is cleared between tokens. The system or configured app proxy applies.
 
-          This is an experimental compatibility option, not a confirmed fix for the 59-second freeze or 403. YouTube may reject iOS/VR, the proof token, or direct URLs; some videos, qualities and restricted content may not work. YouTube.js still performs normal URL deciphering. Offline tests do not validate real YouTube playback. No Mac playback, live account, proxy/VPN, or reported videos were tested. SABR-on retains build 40's bounded recovery.
+          Player Settings retains the SABR switch. With SABR off, anonymous iOS and Android VR are attempted first, then Web. They may not provide any usable direct streams. Diagnostic output includes recognized playability reasons, status and stream counts while redacting unknown server text and network errors. TV OAuth remains for account features and optional watch reporting, not SABR player requests. Some age-restricted content may be unavailable. This is an experiment, not a confirmed fix for the 0:59/403 freeze. No real Mac, YouTube account, affected video, proxy or VPN playback was tested.
 
           The macOS Übersicht title file at /tmp/mactube_np.txt now has a fourth thumbnail URL field and is updated on in-page navigation. PLAYING means the window has a nonempty page title, not necessarily that media is playing. Page titles can be recorded outside Music. Opening the thumbnail URL contacts YouTube. The file is removed on window close or quit when possible.
 
@@ -85,15 +85,13 @@ jobs:
 
           Music now has its own dark music-focused interface and searches YouTube Music for songs and music videos. Its 127.0.0.1:8765 desktop-widget API starts only while a Music window is active and stops after the last Music window leaves. While active the API is unauthenticated and allows all web origins: local programs and websites that can reach local-network services may read what is playing or control playback. Previous and shuffle require a playlist. Captions depend on the video and are not guaranteed lyrics. Music search, playback, and widget integration have not been tested live on a Mac.
 
-          Experimental playback first tries an authenticated TV_EMBEDDED player with a Smart TV user agent, matching Web challenge visitor and proof token. It then falls back to anonymous WEB_EMBEDDED, ANDROID_VR and the existing Web path. Authenticated player requests disclose the video ID to YouTube even if Remember Watch History is disabled. YouTube may reject this client, OAuth pairing, embed identity or token; real playback and macOS behavior have not been verified.
-
           Optional YouTube watch reporting uses the authenticated TV session with tracking URLs supplied by the chosen player (or same-video Web response). Those URLs may be missing, rejected, or ignored, so account history is not guaranteed. Local history remains separate.
 
           The Mac app bundles and extracted app archives were scanned with ClamAV; a scan cannot guarantee safety. These builds are ad-hoc signed and not notarized by Apple, so Gatekeeper may warn that Apple cannot verify the app. Such a warning is neither proof of malware nor proof of safety. We cannot recommend bypassing Gatekeeper; a warning-free install requires a Developer ID-signed and notarized release.
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-41 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-41)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-42 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-42)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -113,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-41 --pattern '*.zip' --dir assets
+          gh release download mac-build-42 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -141,4 +139,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-41 --draft=false
+        run: gh release edit mac-build-42 --draft=false

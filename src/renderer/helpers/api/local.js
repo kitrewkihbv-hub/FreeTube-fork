@@ -1,9 +1,8 @@
-import { ClientType, Constants, Innertube, Misc, Mixins, Parser, Platform, Player, ProtoUtils, Session, UniversalCache, Utils, YT, YTNodes } from 'youtubei.js'
+import { ClientType, Constants, Innertube, Misc, Mixins, Parser, Platform, Player, Session, UniversalCache, Utils, YT, YTNodes } from 'youtubei.js'
 import Autolinker from 'autolinker'
 import { parseLooseJSON } from 'bgutils-js/utils'
 
 import { SEARCH_CHAR_LIMIT } from '../../../constants'
-import { TV_EMBEDDED_USER_AGENT } from '../../../youtubePlayerClients.cjs'
 import { PlayerCache } from './PlayerCache'
 import {
   CHANNEL_HANDLE_REGEX,
@@ -27,6 +26,7 @@ import { createYouTubeWatchTracker } from './youtubeWatchTracker'
 import { hasLiveBadge } from './discoveryFeed'
 import { parseMusicSearchResults } from './musicSearch.cjs'
 import { isTrustedYouTubeManifest, selectDirectClient } from '../player/directClientSelection.cjs'
+import { summarizeCandidate, summarizeRequestFailure, observeWebPlayerRequest } from '../player/playbackDiagnostics.cjs'
 
 const TRACKING_PARAM_NAMES = [
   'utm_source',
@@ -2277,58 +2277,6 @@ function createPlayerRequestBody(videoId, signatureTimestamp, poToken, clientOve
 }
 
 /**
- * An isolated TV_EMBEDDED player session sharing only the signed-in TV OAuth
- * manager. Never mutate the shared TV account context or its per-video token.
- * @param {import('youtubei.js').Session} accountSession
- * @param {string|undefined} visitorData
- * @param {string|undefined} poToken
- * @returns {import('youtubei.js').Session|null}
- */
-function createAuthenticatedEmbeddedVideoSession(accountSession, visitorData, poToken) {
-  if (!accountSession?.logged_in || !accountSession.oauth?.oauth2_tokens ||
-    accountSession.context?.client?.clientName !== 'TVHTML5' ||
-    typeof visitorData !== 'string' || !visitorData || typeof poToken !== 'string' || !poToken.trim()) return null
-  const context = deepCopy(accountSession.context)
-  Object.assign(context.client, {
-    visitorData,
-    clientName: Constants.CLIENTS.TV_EMBEDDED.NAME,
-    clientVersion: Constants.CLIENTS.TV_EMBEDDED.VERSION,
-    clientScreen: 'EMBED',
-    userAgent: TV_EMBEDDED_USER_AGENT
-  })
-  context.thirdParty = { embedUrl: `${Constants.URLS.YT_BASE}/` }
-  const session = new Session(
-    context, accountSession.api_key, accountSession.api_version, accountSession.account_index,
-    accountSession.config_data, accountSession.player, undefined, accountSession.http.fetch_function,
-    undefined, poToken
-  )
-  session.oauth = accountSession.oauth
-  session.logged_in = true
-  return session
-}
-
-/**
- * A per-video anonymous WEB_EMBEDDED session. Its visitor is the one used in
- * the Web BotGuard challenge; account OAuth never enters the player request.
- * @param {import('youtubei.js').Session} webSession
- * @param {string|undefined} poToken
- * @returns {import('youtubei.js').Session|null}
- */
-function createEmbeddedVideoSession(webSession, poToken) {
-  if (!webSession?.context?.client?.visitorData || typeof poToken !== 'string' || !poToken.trim()) return null
-  const context = deepCopy(webSession.context)
-  context.client.clientName = Constants.CLIENTS.WEB_EMBEDDED.NAME
-  context.client.clientVersion = Constants.CLIENTS.WEB_EMBEDDED.VERSION
-  context.client.clientScreen = 'EMBED'
-  context.thirdParty = { embedUrl: `${Constants.URLS.YT_BASE}/` }
-  return new Session(
-    context, webSession.api_key, webSession.api_version, webSession.account_index,
-    webSession.config_data, webSession.player, undefined, webSession.http.fetch_function,
-    undefined, poToken
-  )
-}
-
-/**
  * Build an anonymous Android VR session with the same Web challenge visitor.
  * The Web-minted token's compatibility with this client is not guaranteed.
  * @param {string} visitorData
@@ -2416,13 +2364,19 @@ function createWatchNextRequestBody(videoId) {
 export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true } = {}) {
   let responseTime
   let totalAdTimeMilliseconds = 0
+  const challengeState = { visitor: undefined }
+  let contentPoToken
+  let webPlayerObservation = null
 
   const fetchFunc = async (input, init) => {
     if (!(input.url?.startsWith('https://www.youtube.com/youtubei/v1/player'))) {
-      return fetch(input, init)
+      return fetch(input, { ...init, credentials: 'omit' })
     }
 
-    const response = await fetch(input, init)
+    // Observe the actual serialized Web request without recording secrets.
+    const observed = observeWebPlayerRequest(init, challengeState.visitor, contentPoToken)
+    if (observed) webPlayerObservation = observed
+    const response = await fetch(input, { ...init, credentials: 'omit' })
     const responseText = await response.text()
 
     responseTime = Date.now()
@@ -2464,31 +2418,35 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
   // same player that will receive this video's proof token below.
   htmlExtracts.session.player = player
 
-  // based on the videoId
-  let contentPoToken
+  // Freeze the exact visitor/context used for this video's challenge.
+  const challengeContext = deepCopy(htmlExtracts.session.context)
+  const challengeVisitor = challengeContext.client?.visitorData
+  challengeState.visitor = challengeVisitor
+  if (process.env.IS_ELECTRON && (typeof challengeVisitor !== 'string' || !challengeVisitor)) {
+    throw new Error('YouTube did not provide a visitor ID for playback.')
+  }
 
   if (process.env.IS_ELECTRON) {
     try {
       contentPoToken = await window.ftElectron.generatePoToken(
         id,
-        JSON.stringify(htmlExtracts.session.context),
+        JSON.stringify(challengeContext),
         JSON.stringify(htmlExtracts.initialAttestationData),
-        JSON.stringify(htmlExtracts.ytConfig)
+        JSON.stringify(htmlExtracts.ytConfig),
+        true
       )
 
       if (typeof contentPoToken !== 'string' || !contentPoToken.trim()) {
         throw new Error('BotGuard returned an empty proof token')
       }
       player.po_token = contentPoToken
-    } catch (error) {
-      console.error('Local API, poToken generation failed', error)
-      throw error
+    } catch {
+      console.warn('[SABR-Debug] poToken length: 0, visitorData match: unknown, player token match: unknown (token generation failed)')
+      throw new Error('YouTube proof token generation failed. Please retry.')
     }
   }
 
-  const originalContentPoToken = contentPoToken
   let playerResponse
-  let nextResponse
   let context = htmlExtracts.session.context
   let selectedPlayer = 'web'
 
@@ -2497,12 +2455,18 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
   if (!enableSabr && process.env.IS_ELECTRON) {
     const visitor = htmlExtracts.session.context.client.visitorData
     const attempt = async (kind) => {
-      const session = kind === 'ios'
-        ? await createIosVideoSession(visitor, contentPoToken, fetchFunc)
-        : await createAndroidVrVideoSession(visitor, contentPoToken, fetchFunc)
-      const candidate = await session.actions.execute('/player',
-        createPlayerRequestBody(id, player.signature_timestamp, contentPoToken, kind === 'ios' ? 'IOS' : 'ANDROID_VR'))
-      return { candidate, session, kind }
+      try {
+        const session = kind === 'ios'
+          ? await createIosVideoSession(visitor, contentPoToken, fetchFunc)
+          : await createAndroidVrVideoSession(visitor, contentPoToken, fetchFunc)
+        const candidate = await session.actions.execute('/player',
+          createPlayerRequestBody(id, player.signature_timestamp, contentPoToken, kind === 'ios' ? 'IOS' : 'ANDROID_VR'))
+        console.warn(summarizeCandidate(kind, candidate, id, [challengeVisitor, contentPoToken]))
+        return { candidate, session, kind }
+      } catch (error) {
+        console.warn(summarizeRequestFailure(kind, error))
+        throw error
+      }
     }
     const attempts = []
     if (playerFallbackStage < 1) attempts.push(() => attempt('ios'))
@@ -2518,178 +2482,35 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
     }
   }
 
-  // Attempt TV_EMBEDDED with TV OAuth, not the original TVHTML5 player. Each
-  // video owns its visitor/token pair; account/feed sessions remain unchanged.
-  if (enableSabr && playerFallbackStage < 1 && accountClient && playbackGeneration === accountSessionGeneration && process.env.IS_ELECTRON) {
+  // Always make a fresh anonymous Web player request after minting the proof.
+  // The player response embedded in the HTML predates the proof and cannot
+  // establish that the player request and SABR use the same pair.
+  if (selectedPlayer === 'web') {
+    if (process.env.IS_ELECTRON && htmlExtracts.session.context.client.visitorData !== challengeVisitor) {
+      throw new Error('Playback visitor changed after the challenge; retry the video.')
+    }
     try {
-      let authenticatedSession = createAuthenticatedEmbeddedVideoSession(
-        accountClient.session, htmlExtracts.session.context.client.visitorData, contentPoToken
-      )
-      if (authenticatedSession) {
-        let candidate = await authenticatedSession.actions.execute('/player',
-          createPlayerRequestBody(id, player.signature_timestamp, authenticatedSession.po_token))
-        const status = candidate?.data?.playabilityStatus?.status
-        if (playbackGeneration === accountSessionGeneration && (status === 'LOGIN_REQUIRED' || status === 'UNPLAYABLE')) {
-          try {
-            const retryVisitor = ProtoUtils.encodeVisitorData(Utils.generateRandomString(11), Math.floor(Date.now() / 1000))
-            if (!retryVisitor || retryVisitor === htmlExtracts.session.context.client.visitorData) throw new Error('Could not create a fresh visitor ID')
-            const retryContext = deepCopy(htmlExtracts.session.context)
-            retryContext.client.visitorData = retryVisitor
-            const retryToken = await window.ftElectron.generatePoToken(
-              id, JSON.stringify(retryContext), JSON.stringify(htmlExtracts.initialAttestationData),
-              JSON.stringify(htmlExtracts.ytConfig), true
-            )
-            if (typeof retryToken !== 'string' || !retryToken.trim()) throw new Error('BotGuard returned an empty retry proof token')
-            if (playbackGeneration === accountSessionGeneration) {
-              const retrySession = createAuthenticatedEmbeddedVideoSession(accountClient.session, retryVisitor, retryToken)
-              if (retrySession) {
-                candidate = await retrySession.actions.execute('/player',
-                  createPlayerRequestBody(id, player.signature_timestamp, retrySession.po_token))
-                authenticatedSession = retrySession
-              }
-            }
-          } catch {
-            console.warn('Authenticated embedded playback retry failed; trying anonymous playback.')
-          }
-        }
-        const data = candidate?.data
-        const streams = data?.streamingData
-        if (playbackGeneration === accountSessionGeneration && accountInnertube === accountClient &&
-          data?.playabilityStatus?.status === 'OK' && (!data.videoDetails?.videoId || data.videoDetails.videoId === id) &&
-          (streams?.formats?.length || streams?.adaptiveFormats?.length || streams?.hlsManifestUrl || streams?.dashManifestUrl || streams?.serverAbrStreamingUrl)) {
-          playerResponse = candidate
-          context = authenticatedSession.context
-          selectedPlayer = 'authenticated-embedded'
-          contentPoToken = authenticatedSession.po_token
-          player.po_token = contentPoToken
-          totalAdTimeMilliseconds = extractTotalAdTimeMilliseconds(data)
-          responseTime = Date.now()
-        }
-      }
-    } catch {
-      console.warn('Authenticated embedded playback failed; trying anonymous playback.')
+      playerResponse = await htmlExtracts.session.actions.execute('/player',
+        createPlayerRequestBody(id, player.signature_timestamp, contentPoToken, 'WEB'))
+      console.warn(summarizeCandidate('web', playerResponse, id, [challengeVisitor, contentPoToken]))
+    } catch (error) {
+      console.warn(summarizeRequestFailure('web', error))
+      console.warn(`[SABR-Debug] poToken length: ${typeof contentPoToken === 'string' ? contentPoToken.length : 0}, visitorData match: ${webPlayerObservation ? webPlayerObservation.visitorMatch : 'unknown'}, player token match: ${webPlayerObservation ? webPlayerObservation.tokenMatch : 'unknown'} (local request check only)`)
+      // Avoid including raw network errors, which can contain signed URLs.
+      return Promise.reject(new Error('The anonymous Web player request failed. Please try again.'))
+    }
+    const observation = webPlayerObservation
+    console.warn(`[SABR-Debug] poToken length: ${typeof contentPoToken === 'string' ? contentPoToken.length : 0}, visitorData match: ${observation ? observation.visitorMatch : 'unknown'}, player token match: ${observation ? observation.tokenMatch : 'unknown'} (local request check only)`)
+    if (enableSabr && process.env.IS_ELECTRON && (!observation?.visitorMatch || !observation?.tokenMatch)) {
+      throw new Error('Unable to verify the Web playback visitor and proof pair. Please retry.')
     }
   }
-
-  // The embedded session shares only the challenge's Web visitor and proof,
-  // never the signed-in TV OAuth manager. YouTube can still reject this token.
-  if (enableSabr && selectedPlayer === 'web' && playerFallbackStage < 2 && process.env.IS_ELECTRON) {
-    try {
-      let streamSession = createEmbeddedVideoSession(htmlExtracts.session, contentPoToken)
-      if (streamSession) {
-        let candidate = await streamSession.actions.execute('/player',
-          createPlayerRequestBody(id, player.signature_timestamp, streamSession.po_token))
-        const status = candidate?.data?.playabilityStatus?.status
-        if (status === 'LOGIN_REQUIRED' || status === 'UNPLAYABLE') {
-          try {
-            const retryVisitor = ProtoUtils.encodeVisitorData(Utils.generateRandomString(11), Math.floor(Date.now() / 1000))
-            if (!retryVisitor || retryVisitor === htmlExtracts.session.context.client.visitorData) {
-              throw new Error('Could not create a fresh visitor ID')
-            }
-            const retryContext = deepCopy(htmlExtracts.session.context)
-            retryContext.client.visitorData = retryVisitor
-            const retryToken = await window.ftElectron.generatePoToken(
-              id, JSON.stringify(retryContext), JSON.stringify(htmlExtracts.initialAttestationData),
-              JSON.stringify(htmlExtracts.ytConfig), true
-            )
-            if (typeof retryToken !== 'string' || !retryToken.trim()) throw new Error('BotGuard returned an empty retry proof token')
-            const retryWebSession = buildSessionFromYtConfig({ ...htmlExtracts.ytConfig, INNERTUBE_CONTEXT: retryContext }, fetchFunc)
-            const retrySession = createEmbeddedVideoSession(retryWebSession, retryToken)
-            if (retrySession) {
-              candidate = await retrySession.actions.execute('/player',
-                createPlayerRequestBody(id, player.signature_timestamp, retrySession.po_token))
-              streamSession = retrySession
-            }
-          } catch {
-            console.warn('Embedded playback fresh challenge retry failed; trying the Web fallback.')
-          }
-        }
-        const data = candidate?.data
-        const streams = data?.streamingData
-        if (data?.playabilityStatus?.status === 'OK' &&
-          (!data.videoDetails?.videoId || data.videoDetails.videoId === id) &&
-          (streams?.formats?.length || streams?.adaptiveFormats?.length || streams?.hlsManifestUrl || streams?.dashManifestUrl || streams?.serverAbrStreamingUrl)) {
-          playerResponse = candidate
-          context = streamSession.context
-          selectedPlayer = 'embedded'
-          contentPoToken = streamSession.po_token
-          player.po_token = contentPoToken
-          totalAdTimeMilliseconds = extractTotalAdTimeMilliseconds(data)
-          responseTime = Date.now()
-        }
-      }
-    } catch {
-      console.warn('Embedded playback request failed; trying the Web fallback.')
-    }
-  }
-
-  // Embedded identity errors (including ERROR/152), missing streams and
-  // network failures all proceed to one anonymous Android VR attempt.
-  if (enableSabr && selectedPlayer === 'web' && playerFallbackStage < 3 && process.env.IS_ELECTRON &&
-    htmlExtracts.session.context.client.visitorData && contentPoToken) {
-    try {
-      const vrSession = await createAndroidVrVideoSession(htmlExtracts.session.context.client.visitorData, contentPoToken, fetchFunc)
-      const candidate = await vrSession.actions.execute('/player',
-        createPlayerRequestBody(id, player.signature_timestamp, vrSession.po_token, 'ANDROID_VR'))
-      const data = candidate?.data
-      const streams = data?.streamingData
-      if (data?.playabilityStatus?.status === 'OK' &&
-        (!data.videoDetails?.videoId || data.videoDetails.videoId === id) &&
-        (streams?.formats?.length || streams?.adaptiveFormats?.length || streams?.hlsManifestUrl || streams?.dashManifestUrl || streams?.serverAbrStreamingUrl)) {
-        playerResponse = candidate
-        context = vrSession.context
-        selectedPlayer = 'android-vr'
-        player.po_token = contentPoToken
-        totalAdTimeMilliseconds = extractTotalAdTimeMilliseconds(data)
-        responseTime = Date.now()
-      }
-    } catch {
-      console.warn('Android VR playback request failed; trying the Web fallback.')
-    }
-  }
-
-  if (selectedPlayer !== 'web') {
-    // Preserve Web watch-next metadata for comments, chapters and live chat.
-    nextResponse = htmlExtracts.nextResponse
-      ? { data: htmlExtracts.nextResponse }
-      : await htmlExtracts.session.actions.execute('/next', createWatchNextRequestBody(id))
-  } else if (!htmlExtracts.playerResponse && !htmlExtracts.nextResponse) {
-    const combinedResponse = await htmlExtracts.session.actions.execute('/get_watch', {
-      playerRequest: createPlayerRequestBody(id, player.signature_timestamp, contentPoToken),
-      watchNextRequest: createWatchNextRequestBody(id)
-    })
-
-    playerResponse = {
-      data: combinedResponse.data.find(response => {
-        return response.responseType === 'STREAMING_WATCH_RESPONSE_TYPE_PLAYER_RESPONSE'
-      }).playerResponse
-    }
-
-    nextResponse = {
-      data: combinedResponse.data.find(response => {
-        return response.responseType === 'STREAMING_WATCH_RESPONSE_TYPE_WATCH_NEXT_RESPONSE'
-      }).watchNextResponse
-    }
-  } else {
-    if (htmlExtracts.playerResponse) {
-      totalAdTimeMilliseconds = extractTotalAdTimeMilliseconds(htmlExtracts.playerResponse)
-
-      playerResponse = { data: htmlExtracts.playerResponse }
-    } else {
-      const requestBody = createPlayerRequestBody(id, player.signature_timestamp, contentPoToken)
-      playerResponse = await htmlExtracts.session.actions.execute('/player', requestBody)
-    }
-
-    if (htmlExtracts.nextResponse) {
-      nextResponse = { data: htmlExtracts.nextResponse }
-    } else {
-      const requestBody = createWatchNextRequestBody(id)
-      nextResponse = await htmlExtracts.session.actions.execute('/next', requestBody)
-    }
-  }
+  const nextResponse = htmlExtracts.nextResponse
+    ? { data: htmlExtracts.nextResponse }
+    : await htmlExtracts.session.actions.execute('/next', createWatchNextRequestBody(id))
 
   if (
-    selectedPlayer === 'web' && playerResponse?.data &&
+    !enableSabr && selectedPlayer === 'web' && playerResponse?.data &&
     (playerResponse.data.videoDetails?.isLive ||
     playerResponse.data.videoDetails?.isPostLiveDvr) &&
     !playerResponse.data.videoDetails?.isUpcoming &&
@@ -2705,21 +2526,8 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
 
   const cpn = Utils.generateRandomString(16)
 
-  let info
-  try {
-    info = new YT.VideoInfo([playerResponse, nextResponse], htmlExtracts.session.actions, cpn)
-  } catch (error) {
-    // Some alternate responses may contain unsupported structures. Keep the
-    // original Web player if available rather than failing the watch page.
-    if (selectedPlayer === 'web' || !htmlExtracts.playerResponse) throw error
-    playerResponse = { data: htmlExtracts.playerResponse }
-    context = htmlExtracts.session.context
-    selectedPlayer = 'web'
-    contentPoToken = originalContentPoToken
-    player.po_token = originalContentPoToken
-    totalAdTimeMilliseconds = extractTotalAdTimeMilliseconds(playerResponse.data)
-    info = new YT.VideoInfo([playerResponse, nextResponse], htmlExtracts.session.actions, cpn)
-  }
+  // Don't fall back to an HTML player response generated before this token.
+  const info = new YT.VideoInfo([playerResponse, nextResponse], htmlExtracts.session.actions, cpn)
 
   // Some time would be used for parsing and maybe additional requests so end time should be calculated sooner to reduce actual waiting time
   // Legacy format requires this
@@ -2732,9 +2540,9 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
   let trailerIsAgeRestricted = info.getTrailerInfo() === null
 
   if (
-    ((info.playability_status.status === 'UNPLAYABLE' || info.playability_status.status === 'LOGIN_REQUIRED') &&
+    !enableSabr && (((info.playability_status.status === 'UNPLAYABLE' || info.playability_status.status === 'LOGIN_REQUIRED') &&
       info.playability_status.reason === 'Sign in to confirm your age') ||
-    (hasTrailer && trailerIsAgeRestricted)
+    (hasTrailer && trailerIsAgeRestricted))
   ) {
     try {
       const webEmbeddedInnertube = await createInnertube({ clientType: ClientType.WEB_EMBEDDED })
@@ -2778,6 +2586,10 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
 
   if ((info.playability_status.status === 'UNPLAYABLE' && (!hasTrailer || trailerIsAgeRestricted)) ||
     info.playability_status.status === 'LOGIN_REQUIRED') {
+    return { info, poToken: undefined, clientInfo, contentDisclosures: extractLocalContentDisclosures(info) }
+  }
+
+  if (hasTrailer && info.playability_status.status !== 'OK' && enableSabr) {
     return { info, poToken: undefined, clientInfo, contentDisclosures: extractLocalContentDisclosures(info) }
   }
 

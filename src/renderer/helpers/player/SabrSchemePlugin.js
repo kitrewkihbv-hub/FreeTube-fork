@@ -622,6 +622,7 @@ export function setupSabrScheme(sabrData, getPlayer, getManifest, playerWidth, p
   const initDataCache = new Map()
 
   const poToken = base64ToU8(sabrData.poToken)
+  console.warn(`[SABR-Debug] SABR proof bytes in request payload: ${poToken.length} (local check only)`)
   const videoPlaybackUstreamerConfig = base64ToU8(sabrData.ustreamerConfig)
   const clientInfo = deepCopy(sabrData.clientInfo)
 
