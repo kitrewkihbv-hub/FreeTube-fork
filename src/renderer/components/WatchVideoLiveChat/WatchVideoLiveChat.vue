@@ -364,7 +364,7 @@ function enableLiveChat() {
 }
 
 async function getLiveChatLocal() {
-  const videoInfo = await getLocalVideoInfo(props.videoId)
+  const videoInfo = await getLocalVideoInfo(props.videoId, { enableSabr: store.getters.getEnableSabr })
 
   if (videoInfo.livechat) {
     liveChatInstance = videoInfo.getLiveChat()

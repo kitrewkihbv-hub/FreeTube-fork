@@ -179,6 +179,7 @@ const state = {
   disableSmoothScrolling: false,
   disableChannelLinks: false,
   displayVideoPlayButton: false,
+  enableSabr: true,
   enableSearchSuggestions: true,
   enableSubtitlesByDefault: false,
   enterFullscreenOnDisplayRotate: false,

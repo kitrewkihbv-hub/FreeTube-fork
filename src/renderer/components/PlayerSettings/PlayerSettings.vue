@@ -26,6 +26,14 @@
           @change="updateProxyVideos"
         />
         <FtToggleSwitch
+          v-if="supportsLocalApi"
+          :label="t('Settings.Player Settings.Enable SABR')"
+          :compact="true"
+          :default-value="enableSabr"
+          :tooltip="t('Tooltips.Player Settings.Enable SABR')"
+          @change="updateEnableSabr"
+        />
+        <FtToggleSwitch
           :label="t('Settings.Player Settings.Turn on Subtitles by Default')"
           :compact="true"
           :default-value="enableSubtitlesByDefault"
@@ -304,6 +312,14 @@ const showProxyVideosAsDisabled = computed(() => {
  */
 function updateProxyVideos(value) {
   store.dispatch('updateProxyVideos', value)
+}
+
+const supportsLocalApi = process.env.SUPPORTS_LOCAL_API
+const enableSabr = computed(() => store.getters.getEnableSabr)
+
+/** @param {boolean} value */
+function updateEnableSabr(value) {
+  store.dispatch('updateEnableSabr', value)
 }
 
 /** @type {import('vue').ComputedRef<boolean>} */

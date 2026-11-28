@@ -26,6 +26,7 @@ import { loadAccountActivity } from './youtubeAccountActivity'
 import { createYouTubeWatchTracker } from './youtubeWatchTracker'
 import { hasLiveBadge } from './discoveryFeed'
 import { parseMusicSearchResults } from './musicSearch.cjs'
+import { isTrustedYouTubeManifest, selectDirectClient } from '../player/directClientSelection.cjs'
 
 const TRACKING_PARAM_NAMES = [
   'utm_source',
@@ -2358,6 +2359,30 @@ async function createAndroidVrVideoSession(visitorData, poToken, fetchFunc) {
   return vr.session
 }
 
+/** Create an isolated anonymous iOS session for direct playback. */
+async function createIosVideoSession(visitorData, poToken, fetchFunc) {
+  const ios = await createInnertube({
+    clientType: ClientType.IOS,
+    userAgent: Constants.CLIENTS.IOS.USER_AGENT,
+    fetchFunc
+  })
+  Object.assign(ios.session.context.client, {
+    visitorData,
+    clientName: Constants.CLIENTS.IOS.NAME,
+    clientVersion: Constants.CLIENTS.IOS.VERSION,
+    deviceMake: 'Apple',
+    deviceModel: Constants.CLIENTS.IOS.DEVICE_MODEL,
+    osName: Constants.CLIENTS.IOS.OS_NAME,
+    osVersion: Constants.CLIENTS.IOS.OS_VERSION,
+    platform: 'MOBILE',
+    userAgent: Constants.CLIENTS.IOS.USER_AGENT,
+  })
+  delete ios.session.context.client.browserName
+  delete ios.session.context.client.browserVersion
+  ios.session.po_token = poToken
+  return ios.session
+}
+
 /**
  * @param {string} videoId
  */
@@ -2375,7 +2400,7 @@ function createWatchNextRequestBody(videoId) {
 
 /**
  * @param {string} id
- * @param {{ playerFallbackStage?: number }} [options]
+ * @param {{ playerFallbackStage?: number, enableSabr?: boolean }} [options]
  * @returns {Promise<{
  *   info: import('youtubei.js').YT.VideoInfo,
  *   poToken: string | undefined,
@@ -2388,7 +2413,7 @@ function createWatchNextRequestBody(videoId) {
  *   adEndTimeUnixMs: number
  * }>}
  */
-export async function getLocalVideoInfo(id, { playerFallbackStage = 0 } = {}) {
+export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true } = {}) {
   let responseTime
   let totalAdTimeMilliseconds = 0
 
@@ -2467,9 +2492,35 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0 } = {}) {
   let context = htmlExtracts.session.context
   let selectedPlayer = 'web'
 
+  // With SABR disabled, keep the account's TV OAuth out of player requests.
+  // Test anonymous iOS, then VR, and finally the existing anonymous Web response.
+  if (!enableSabr && process.env.IS_ELECTRON) {
+    const visitor = htmlExtracts.session.context.client.visitorData
+    const attempt = async (kind) => {
+      const session = kind === 'ios'
+        ? await createIosVideoSession(visitor, contentPoToken, fetchFunc)
+        : await createAndroidVrVideoSession(visitor, contentPoToken, fetchFunc)
+      const candidate = await session.actions.execute('/player',
+        createPlayerRequestBody(id, player.signature_timestamp, contentPoToken, kind === 'ios' ? 'IOS' : 'ANDROID_VR'))
+      return { candidate, session, kind }
+    }
+    const attempts = []
+    if (playerFallbackStage < 1) attempts.push(() => attempt('ios'))
+    if (playerFallbackStage < 2) attempts.push(() => attempt('android-vr'))
+    const direct = await selectDirectClient(attempts, id)
+    if (direct) {
+      playerResponse = direct.candidate
+      context = direct.session.context
+      selectedPlayer = direct.kind
+      player.po_token = contentPoToken
+      totalAdTimeMilliseconds = extractTotalAdTimeMilliseconds(playerResponse.data)
+      responseTime = Date.now()
+    }
+  }
+
   // Attempt TV_EMBEDDED with TV OAuth, not the original TVHTML5 player. Each
   // video owns its visitor/token pair; account/feed sessions remain unchanged.
-  if (playerFallbackStage < 1 && accountClient && playbackGeneration === accountSessionGeneration && process.env.IS_ELECTRON) {
+  if (enableSabr && playerFallbackStage < 1 && accountClient && playbackGeneration === accountSessionGeneration && process.env.IS_ELECTRON) {
     try {
       let authenticatedSession = createAuthenticatedEmbeddedVideoSession(
         accountClient.session, htmlExtracts.session.context.client.visitorData, contentPoToken
@@ -2522,7 +2573,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0 } = {}) {
 
   // The embedded session shares only the challenge's Web visitor and proof,
   // never the signed-in TV OAuth manager. YouTube can still reject this token.
-  if (selectedPlayer === 'web' && playerFallbackStage < 2 && process.env.IS_ELECTRON) {
+  if (enableSabr && selectedPlayer === 'web' && playerFallbackStage < 2 && process.env.IS_ELECTRON) {
     try {
       let streamSession = createEmbeddedVideoSession(htmlExtracts.session, contentPoToken)
       if (streamSession) {
@@ -2574,7 +2625,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0 } = {}) {
 
   // Embedded identity errors (including ERROR/152), missing streams and
   // network failures all proceed to one anonymous Android VR attempt.
-  if (selectedPlayer === 'web' && playerFallbackStage < 3 && process.env.IS_ELECTRON &&
+  if (enableSabr && selectedPlayer === 'web' && playerFallbackStage < 3 && process.env.IS_ELECTRON &&
     htmlExtracts.session.context.client.visitorData && contentPoToken) {
     try {
       const vrSession = await createAndroidVrVideoSession(htmlExtracts.session.context.client.visitorData, contentPoToken, fetchFunc)
@@ -2746,9 +2797,14 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0 } = {}) {
   }
 
   if (info.streaming_data) {
+    // Never add the per-video proof to an untrusted direct-mode manifest host.
+    if (!enableSabr) {
+      if (info.streaming_data.dash_manifest_url && !isTrustedYouTubeManifest(info.streaming_data.dash_manifest_url)) info.streaming_data.dash_manifest_url = undefined
+      if (info.streaming_data.hls_manifest_url && !isTrustedYouTubeManifest(info.streaming_data.hls_manifest_url)) info.streaming_data.hls_manifest_url = undefined
+    }
     await decipherFormats(info.streaming_data.formats, player)
 
-    if (info.streaming_data.server_abr_streaming_url) {
+    if (enableSabr && info.streaming_data.server_abr_streaming_url) {
       info.streaming_data.server_abr_streaming_url = await player.decipher(info.streaming_data.server_abr_streaming_url)
     }
 
@@ -2774,6 +2830,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0 } = {}) {
   if (info.captions?.caption_tracks) {
     for (const captionTrack of info.captions.caption_tracks) {
       const url = new URL(captionTrack.base_url)
+      if (!enableSabr && !isTrustedYouTubeManifest(url.toString())) continue
 
       url.searchParams.set('potc', '1')
       url.searchParams.set('pot', contentPoToken)

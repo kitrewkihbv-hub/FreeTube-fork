@@ -1,7 +1,8 @@
 const { TV_EMBEDDED_USER_AGENT } = require('../youtubePlayerClients.cjs')
 
-// Keep this in sync with youtubei.js's ANDROID_VR client. Renderer fetch cannot
-// reliably set User-Agent, so Electron sets it only on the VR player request.
+// Keep these in sync with youtubei.js. Renderer fetch cannot reliably set
+// User-Agent, so Electron sets them only on matching player requests.
+const IOS_USER_AGENT = 'com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)'
 const ANDROID_VR_USER_AGENT = 'com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip'
 
 function configureInnertubeHeaders(requestHeaders, url) {
@@ -21,10 +22,11 @@ function configureInnertubeHeaders(requestHeaders, url) {
   setHeader('X-Youtube-Bootstrap-Logged-In', /^Bearer\s/i.test(authorization ?? '') ? 'true' : 'false')
   // Do not rewrite UA for account, history or any other InnerTube endpoint.
   if (new URL(url).pathname === '/youtubei/v1/player') {
+    if (clientName === '5') setHeader('User-Agent', IOS_USER_AGENT)
     if (clientName === '28') setHeader('User-Agent', ANDROID_VR_USER_AGENT)
     if (clientName === '85' && /^Bearer\s/i.test(authorization ?? '')) setHeader('User-Agent', TV_EMBEDDED_USER_AGENT)
   }
   return requestHeaders
 }
 
-module.exports = { configureInnertubeHeaders, ANDROID_VR_USER_AGENT }
+module.exports = { configureInnertubeHeaders, ANDROID_VR_USER_AGENT, IOS_USER_AGENT }

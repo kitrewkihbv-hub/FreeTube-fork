@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 const { TV_EMBEDDED_USER_AGENT } = require('../src/youtubePlayerClients.cjs')
+const { selectDirectClient, isTrustedYouTubeManifest } = require('../src/renderer/helpers/player/directClientSelection.cjs')
 
 
 async function testFreshChallenge() {
@@ -160,7 +161,7 @@ async function testRealWire() {
   assert.equal(accountSession.oauth.oauth2_tokens.access_token, 'new-bearer')
 }
 
-async function testSelection({ candidate, retryCandidate, authCandidate = new Error('no auth'), authRetryCandidate, authInvalidate = false, invalidateDuringAuthRetry = false, signedIn = true, invalidated = false, parserError = false, missingVisitor = false, sameVisitor = false, retryFailure = false, retryEmpty = false, emptyInitial = false, stage = 0, vrCandidate = null, embeddedTracking = true, webTracking = true, webId = 'video123456', webStatus = 'OK' }) {
+async function testSelection({ candidate, retryCandidate, authCandidate = new Error('no auth'), authRetryCandidate, authInvalidate = false, invalidateDuringAuthRetry = false, signedIn = true, invalidated = false, parserError = false, missingVisitor = false, sameVisitor = false, retryFailure = false, retryEmpty = false, emptyInitial = false, stage = 0, vrCandidate = null, embeddedTracking = true, webTracking = true, webId = 'video123456', webStatus = 'OK', enableSabr = true, iosCandidate = null }) {
   const source = fs.readFileSync('src/renderer/helpers/api/local.js', 'utf8')
   const extract = start => {
     const a = source.indexOf(start), b = source.indexOf('\n/**', a)
@@ -236,6 +237,17 @@ async function testSelection({ candidate, retryCandidate, authCandidate = new Er
       }
     },
 
+    selectDirectClient, isTrustedYouTubeManifest,
+    createIosVideoSession: async (visitor, token) => ({
+      context: { client: { clientName: 'iOS', clientVersion: '4', visitorData: visitor, osName: 'iOS', osVersion: '16' } },
+      po_token: token, actions: { execute: async (path, body) => {
+        events.push('ios-player')
+        assert.equal(path, '/player'); assert.equal(body.client, 'IOS')
+        assert.equal(visitor, 'original-visitor'); assert.equal(body.serviceIntegrityDimensions.poToken, token)
+        if (iosCandidate instanceof Error) throw iosCandidate
+        return { data: iosCandidate }
+      } }
+    }),
     createAndroidVrVideoSession: async (visitor, token) => ({
       context: { client: { clientName: 'ANDROID_VR', clientVersion: '3', visitorData: visitor, osName: 'Android', osVersion: '12L' } },
       po_token: token, actions: { execute: async (path, body) => {
@@ -253,18 +265,33 @@ async function testSelection({ candidate, retryCandidate, authCandidate = new Er
     createEmbeddedVideoSession: (session, token) => session.context.client.visitorData ? makeSession(session.context.client.visitorData, token) : null,
     Player: { create: async () => ({ signature_timestamp: 42, decipher: async url => url }) }, PlayerCache: class {}, UniversalCache: class {},
     YT: { VideoInfo }, Utils: { generateRandomString: () => 'cpn' }, ProtoUtils: { encodeVisitorData: () => sameVisitor ? 'original-visitor' : 'fresh-visitor' }, deepCopy: x => JSON.parse(JSON.stringify(x)),
-    Constants: { CLIENT_NAME_IDS: { WEB: '1', WEB_EMBEDDED_PLAYER: '56', ANDROID_VR: '28', TVHTML5_SIMPLY_EMBEDDED_PLAYER: '85' } },
+    Constants: { CLIENT_NAME_IDS: { WEB: '1', WEB_EMBEDDED_PLAYER: '56', ANDROID_VR: '28', iOS: '5', TVHTML5_SIMPLY_EMBEDDED_PLAYER: '85' } },
     extractTotalAdTimeMilliseconds: () => 0, extractLocalContentDisclosures: () => null,
     createYouTubeWatchTracker: args => { trackerArgs.push(args); return args.tracking ? { update() {} } : null },
     decipherFormats: async () => {}, decipherManifestUrl: async url => url,
     createInnertube: async () => { throw Error('unexpected fallback') }, ClientType: {}, console: { warn() {}, error() {} }, Date,
   })
   vm.runInContext([extract('function createPlayerRequestBody('), extract('function createWatchNextRequestBody('), extract('export async function getLocalVideoInfo(')].join('\n'), context)
-  const promise = context.getLocalVideoInfo('video123456', { playerFallbackStage: stage })
+  const promise = context.getLocalVideoInfo('video123456', { playerFallbackStage: stage, enableSabr })
   if (emptyInitial) { await assert.rejects(promise, /empty proof token/); assert.equal(requests.length, 0); return }
   const result = await promise
   assert.ok(!events.includes('tv-player'), 'TV session is never used for stream extraction')
   assert.equal(result.info.next.metadata, 'web')
+  if (!enableSabr) {
+    assert.equal(authCalls, 0, 'direct mode does not use signed-in TV OAuth for playback')
+    assert.equal(requests.length, 0, 'direct mode skips embedded playback')
+    assert.equal(events.includes('ios-player'), stage < 1)
+    if (iosCandidate?.playabilityStatus?.status === 'OK' && stage < 1) {
+      assert.equal(result.selectedPlayer, 'ios')
+      assert.equal(events.includes('vr-player'), false)
+    } else if (vrCandidate?.playabilityStatus?.status === 'OK' && stage < 2) {
+      assert.equal(result.selectedPlayer, 'android-vr')
+    } else {
+      assert.equal(result.selectedPlayer, 'web')
+    }
+    if (signedIn) assert.equal(trackerArgs[0].session, tv.session, 'watch tracking remains on TV account session')
+    return
+  }
   const authAttempted = stage < 1 && signedIn && !missingVisitor
   const authRetry = authAttempted && !authInvalidate && !invalidateDuringAuthRetry && !sameVisitor && !retryFailure && !retryEmpty && ['UNPLAYABLE', 'LOGIN_REQUIRED'].includes(authCandidate?.playabilityStatus?.status)
   assert.equal(authCalls, authAttempted ? (authRetry ? 2 : 1) : 0)
@@ -317,6 +344,11 @@ async function testSelection({ candidate, retryCandidate, authCandidate = new Er
   const valid = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: 'video123456' }, streamingData: { adaptiveFormats: [{}] } }
   const unplayable = { playabilityStatus: { status: 'UNPLAYABLE', reason: 'The page needs to be reloaded.' } }
   const login = { playabilityStatus: { status: 'LOGIN_REQUIRED' } }
+  const direct = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: 'video123456' }, streamingData: { adaptiveFormats: ['audio', 'video'].map(kind => ({ mimeType: `${kind}/mp4`, url: 'https://r1.googlevideo.com/videoplayback?n=raw', initRange: { start: '0', end: '9' }, indexRange: { start: '10', end: '19' } })) } }
+  await testSelection({ enableSabr: false, iosCandidate: direct, vrCandidate: direct })
+  await testSelection({ enableSabr: false, iosCandidate: new Error('offline'), vrCandidate: direct })
+  await testSelection({ enableSabr: false, iosCandidate: new Error('offline'), vrCandidate: direct, stage: 1 })
+  await testSelection({ enableSabr: false, iosCandidate: new Error('offline'), vrCandidate: null, stage: 2 })
   await testSelection({ candidate: valid, authCandidate: valid })
   await testSelection({ candidate: valid, authCandidate: login, authRetryCandidate: valid })
   await testSelection({ candidate: valid, authCandidate: unplayable, authRetryCandidate: valid })

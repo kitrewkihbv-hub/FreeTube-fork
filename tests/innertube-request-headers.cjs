@@ -1,10 +1,17 @@
 const assert = require('node:assert/strict')
-const { configureInnertubeHeaders, ANDROID_VR_USER_AGENT } = require('../src/main/innertubeRequestHeaders.cjs')
+const { configureInnertubeHeaders, ANDROID_VR_USER_AGENT, IOS_USER_AGENT } = require('../src/main/innertubeRequestHeaders.cjs')
 const { TV_EMBEDDED_USER_AGENT } = require('../src/youtubePlayerClients.cjs')
 
 ;(async () => {
   const { Constants } = await import('youtubei.js')
+  assert.equal(IOS_USER_AGENT, Constants.CLIENTS.IOS.USER_AGENT, 'iOS HTTP UA must match the pinned youtubei.js client')
   assert.equal(ANDROID_VR_USER_AGENT, Constants.CLIENTS.ANDROID_VR.USER_AGENT, 'VR HTTP UA must match the pinned youtubei.js client')
+  const ios = { 'x-youtube-client-name': '5', 'user-agent': 'browser' }
+  configureInnertubeHeaders(ios, 'https://www.youtube.com/youtubei/v1/player')
+  assert.equal(ios['User-Agent'], IOS_USER_AGENT)
+  const iosBrowse = { 'x-youtube-client-name': '5', 'User-Agent': 'browser' }
+  configureInnertubeHeaders(iosBrowse, 'https://www.youtube.com/youtubei/v1/browse')
+  assert.equal(iosBrowse['User-Agent'], 'browser')
   const embedded = { referer: 'file://wrong', origin: 'null', 'x-youtube-client-name': '56', 'user-agent': 'browser' }
   configureInnertubeHeaders(embedded, 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false')
   assert.equal(embedded.Referer, 'https://www.youtube.com/')

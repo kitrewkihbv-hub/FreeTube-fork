@@ -93,16 +93,16 @@ async function testRequestHandling() {
 
 async function testWatchRecovery() {
   const source = fs.readFileSync('src/renderer/views/Watch/Watch.js', 'utf8')
-  const start = source.indexOf('    async onSabrReloadRequested() {')
+  const start = source.indexOf('    async onSabrReloadRequested(')
   const end = source.indexOf('    ...mapActions([', start)
   const toasts = [], calls = []
   const fn = vm.runInNewContext(`({${source.slice(start, end)}})`, { console: { warn() {} }, showToast: text => toasts.push(text) }).onSabrReloadRequested
   let paused = true
   const view = { videoId: 'abcdefghijk', $route: { params: { id: 'abcdefghijk' } }, $refs: { player: { hasLoaded: true, isPaused: () => paused } }, getTimestamp: () => 59, reloadView: async (...args) => calls.push(args) }
-  await fn.call(view); assert.equal(view.sabrRecoveryDeferred, true); assert.equal(calls.length, 0)
+  await fn.call(view, 1); assert.equal(view.sabrRecoveryDeferred, true); assert.equal(view.sabrRecoveryDeferredStage, 1); assert.equal(calls.length, 0)
   paused = false
-  await fn.call(view); await fn.call(view); await fn.call(view)
-  assert.deepEqual(calls, [[0, 59], [0, 59]]); assert.equal(toasts.length, 1)
+  await fn.call(view, view.sabrRecoveryDeferredStage); await fn.call(view); await fn.call(view)
+  assert.deepEqual(calls, [[1, 59], [0, 59]]); assert.equal(toasts.length, 1)
   assert.equal(view.sabrResumeVideoId, view.videoId)
   assert.match(source, /currentSeconds >= this\.sabrRecoveryPosition \+ 60/)
   assert.match(source, /this\.sabrData && this\.videoPlayerLoaded && !this\.isReloadingView/)
@@ -116,5 +116,13 @@ async function testWatchRecovery() {
   host.sabrRecoveryVideoId = 'new'; host.sabrRecoveryAttempts = 2; host.streamingDataExpiryDate = new Date(Date.now() + 10000); host.videoGenreIsMusic = false
   errorHandler.call(host, { code: 1001, data: ['ignored', 403] })
   assert.equal(triggered, 1); assert.match(host.errorMessage, /403/, 'repeated 403 ends with the real error')
+  let fallbackStage = null
+  const directHost = { ...host, sabrPlaybackEnabled: false, sabrData: null, selectedPlayer: 'ios', sabrRecoveryAttempts: 0, onSabrReloadRequested(stage) { fallbackStage = stage } }
+  errorHandler.call(directHost, { code: 1001, data: ['ignored', 403] })
+  assert.equal(fallbackStage, 1, 'iOS mid-playback 403 tries VR')
+  directHost.selectedPlayer = 'android-vr'; fallbackStage = null
+  errorHandler.call(directHost, { code: 1001, data: ['ignored', 403] })
+  assert.equal(fallbackStage, 2, 'VR mid-playback 403 tries Web')
+
 }
 Promise.resolve().then(testDashPlayer).then(testRequestHandling).then(testWatchRecovery).then(() => console.log('DASH deciphering, SABR retries and reload limits passed')).catch(error => { console.error(error); process.exitCode = 1 })

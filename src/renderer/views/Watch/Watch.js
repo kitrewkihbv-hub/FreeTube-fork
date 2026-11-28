@@ -44,6 +44,7 @@ import {
 import { sortCaptions } from '../../helpers/player/utils'
 import { MANIFEST_TYPE_SABR } from '../../helpers/player/SabrManifestParser'
 import { isDirectDashFormat, hasDirectDashPair } from '../../helpers/player/directDashRecovery.cjs'
+import { isGoogleVideoDirect } from '../../helpers/player/directClientSelection.cjs'
 import { useI18n } from 'vue-i18n'
 
 /**
@@ -202,6 +203,8 @@ export default defineComponent({
       sabrRecoveryPosition: 0,
       sabrRecoveryPending: false,
       sabrRecoveryDeferred: false,
+      sabrRecoveryDeferredStage: 0,
+      sabrPlaybackEnabled: true,
       sabrResumeVideoId: null,
     }
   },
@@ -245,6 +248,7 @@ export default defineComponent({
     defaultViewingMode: function () {
       return this.$store.getters.getDefaultViewingMode
     },
+    enableSabr: function () { return this.$store.getters.getEnableSabr },
     defaultVideoFormat: function () {
       return this.$store.getters.getDefaultVideoFormat
     },
@@ -363,7 +367,7 @@ export default defineComponent({
     musicPlaying(playing) {
       this.syncLocalPlayerState()
       if (playing && this.sabrResumeVideoId === this.videoId) this.sabrResumeVideoId = null
-      if (playing && this.sabrRecoveryDeferred && this.$route.params.id === this.videoId) this.onSabrReloadRequested()
+      if (playing && this.sabrRecoveryDeferred && this.$route.params.id === this.videoId) this.onSabrReloadRequested(this.sabrRecoveryDeferredStage)
     },
     musicShuffle() { this.syncLocalPlayerState() },
     watchingPlaylist(value) {
@@ -592,7 +596,10 @@ export default defineComponent({
       }
 
       try {
-        const videoInfo = await getLocalVideoInfo(this.videoId, { playerFallbackStage })
+        // Settings changes apply on the next video/player reload, not mid-stream.
+        const enableSabr = this.enableSabr
+        this.sabrPlaybackEnabled = enableSabr
+        const videoInfo = await getLocalVideoInfo(this.videoId, { playerFallbackStage, enableSabr })
         const { info: result, poToken, clientInfo, adEndTimeUnixMs, contentDisclosures, watchTracker } = videoInfo
         this.accountWatchTracker = watchTracker ?? null
         this.selectedPlayer = videoInfo.selectedPlayer ?? 'web'
@@ -827,6 +834,12 @@ export default defineComponent({
         }
 
         if ((this.isLive || this.isPostLiveDvr) && !this.isUpcoming) {
+          if (!enableSabr && !result.streaming_data?.dash_manifest_url && !result.streaming_data?.hls_manifest_url) {
+            this.errorMessage = this.t('Video.Direct streaming unavailable')
+            this.isLoading = false
+            this.updateTitle()
+            return
+          }
           if (result.streaming_data.dash_manifest_url) {
             this.manifestSrc = result.streaming_data.dash_manifest_url
             this.manifestMimeType = MANIFEST_TYPE_DASH
@@ -907,7 +920,11 @@ export default defineComponent({
             this.streamingDataExpiryDate = result.streaming_data.expires
 
             if (result.streaming_data.formats.length > 0) {
-              this.legacyFormats = result.streaming_data.formats.map(mapLocalLegacyFormat)
+              const formats = enableSabr
+                ? result.streaming_data.formats
+                : result.streaming_data.formats.filter(format =>
+                    format.has_audio && format.has_video && isGoogleVideoDirect({ url: format.freeTubeUrl }))
+              this.legacyFormats = formats.map(mapLocalLegacyFormat)
             }
 
             if (result.captions) {
@@ -954,6 +971,12 @@ export default defineComponent({
               this.captions = sortCaptions(captionTracks)
             }
           } else {
+            if (!enableSabr) {
+              this.errorMessage = this.t('Video.Direct streaming unavailable')
+              this.isLoading = false
+              this.updateTitle()
+              return
+            }
             // video might be region locked or something else. This leads to no formats being available
             showToast(
               this.t('This video is unavailable because of missing formats. This can happen due to country unavailability.'),
@@ -986,7 +1009,9 @@ export default defineComponent({
               ?.projection_type ?? null
 
             let directManifest = null
-            if (tryDirectRecovery && hasDirectDashPair(result.streaming_data.adaptive_formats)) {
+            const directFormats = result.streaming_data.adaptive_formats.filter(format =>
+              isGoogleVideoDirect({ url: format.url, signatureCipher: format.signature_cipher, cipher: format.cipher }))
+            if ((!enableSabr || tryDirectRecovery) && hasDirectDashPair(directFormats)) {
               try {
                 directManifest = await this.createLocalDashManifest(result, false, true)
               } catch {
@@ -994,9 +1019,19 @@ export default defineComponent({
               }
             }
             if (directManifest) {
-              console.warn('SABR: trying direct DASH recovery.')
+              if (enableSabr) console.warn('SABR: trying direct DASH recovery.')
               this.manifestSrc = directManifest
               this.manifestMimeType = MANIFEST_TYPE_DASH
+            } else if (!enableSabr) {
+              this.manifestSrc = null
+              if (this.legacyFormats.length > 0) {
+                this.activeFormat = 'legacy'
+              } else {
+                this.errorMessage = this.t('Video.Direct streaming unavailable')
+                this.isLoading = false
+                this.updateTitle()
+                return
+              }
             } else if (
               videoInfo.info.streaming_data?.server_abr_streaming_url &&
               videoInfo.info.player_config?.media_common_config?.media_ustreamer_request_config
@@ -1030,6 +1065,12 @@ export default defineComponent({
             }
           } else {
             this.manifestSrc = null
+            if (!enableSabr && this.legacyFormats.length === 0) {
+              this.errorMessage = this.t('Video.Direct streaming unavailable')
+              this.isLoading = false
+              this.updateTitle()
+              return
+            }
             this.enableLegacyFormat()
           }
         }
@@ -1701,6 +1742,16 @@ export default defineComponent({
           case 403:
             this.handleWatchProgressAutoSaveWhenProgressEnabled()
 
+            // In direct mode, try the next anonymous client after a media 403.
+            if (!this.sabrPlaybackEnabled && this.videoPlayerLoaded && !this.isReloadingView && !this.sabrRecoveryPending &&
+                (this.sabrRecoveryVideoId !== this.videoId || this.sabrRecoveryAttempts < 2)) {
+              const stage = this.selectedPlayer === 'ios' ? 1 : this.selectedPlayer === 'android-vr' ? 2 : null
+              if (stage !== null) {
+                this.onSabrReloadRequested(stage)
+                return
+              }
+            }
+
             // A mid-playback SABR media 403 can otherwise strand the player.
             // Retry at most twice, preferring complete direct DASH formats when available.
             if (this.sabrData && this.videoPlayerLoaded && !this.isReloadingView &&
@@ -1713,7 +1764,9 @@ export default defineComponent({
             // A playable response may fail at the media server. Try the next
             // client once: authenticated TV embed → anonymous embed → VR → Web.
             if (this.selectedPlayer !== 'web' && !this.videoPlayerLoaded && !this.isReloadingView) {
-              const nextStage = this.selectedPlayer === 'authenticated-embedded' ? 1 : this.selectedPlayer === 'embedded' ? 2 : 3
+              const nextStage = !this.sabrPlaybackEnabled
+                ? (this.selectedPlayer === 'ios' ? 1 : 2)
+                : (this.selectedPlayer === 'authenticated-embedded' ? 1 : this.selectedPlayer === 'embedded' ? 2 : 3)
               this.selectedPlayer = 'web'
               this.reloadView(nextStage).catch(() => { this.errorMessage = '[BAD_HTTP_STATUS: 403] Playback request was rejected.' })
               return
@@ -1785,7 +1838,10 @@ export default defineComponent({
      */
     createLocalDashManifest: async function (videoInfo, includeThumbnails = false, directOnly = false) {
       const xmlData = await videoInfo.toDash({
-        format_filter: directOnly ? format => !isDirectDashFormat(format) : undefined,
+        format_filter: directOnly
+          ? format => !isDirectDashFormat(format) ||
+            !isGoogleVideoDirect({ url: format.url, signatureCipher: format.signature_cipher, cipher: format.cipher })
+          : undefined,
         manifest_options: {
           include_thumbnails: includeThumbnails,
         },
@@ -2128,7 +2184,7 @@ export default defineComponent({
       await this.reloadView()
     }, 1000),
 
-    async onSabrReloadRequested() {
+    async onSabrReloadRequested(playerFallbackStage = 0) {
       if (this.isReloadingView || this.sabrRecoveryPending || this.$route.params.id !== this.videoId) return
       const player = this.$refs.player
       if (!player) return
@@ -2138,6 +2194,7 @@ export default defineComponent({
       }
       if (player.hasLoaded && player.isPaused()) {
         this.sabrRecoveryDeferred = true
+        this.sabrRecoveryDeferredStage = playerFallbackStage
         return
       }
       this.sabrRecoveryDeferred = false
@@ -2154,7 +2211,7 @@ export default defineComponent({
       this.sabrRecoveryPending = true
       try {
         // Pass the position without rewriting the route and triggering its watcher.
-        await this.reloadView(0, position)
+        await this.reloadView(playerFallbackStage, position)
       } catch {
         this.sabrResumeVideoId = null
         if (this.$route.params.id === id) showToast('Could not reload playback. Try reloading manually.', 10000)
