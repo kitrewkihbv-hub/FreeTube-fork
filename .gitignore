@@ -30,3 +30,7 @@ debug/
 lefthook-local.yml
 
 locale-errors.json
+
+# Independent companion generated build files
+companion/output/
+companion-build/
