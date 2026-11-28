@@ -26,6 +26,7 @@ import { createYouTubeWatchTracker } from './youtubeWatchTracker'
 import { hasLiveBadge } from './discoveryFeed'
 import { parseMusicSearchResults } from './musicSearch.cjs'
 import { isTrustedYouTubeManifest, selectDirectClient } from '../player/directClientSelection.cjs'
+import { selectSmartClient, withPlaybackTimeout } from '../player/smartPlayback.cjs'
 import { summarizeCandidate, summarizeRequestFailure, observeWebPlayerRequest } from '../player/playbackDiagnostics.cjs'
 
 const TRACKING_PARAM_NAMES = [
@@ -2347,6 +2348,69 @@ function createWatchNextRequestBody(videoId) {
 }
 
 /**
+ * Try bounded, anonymous direct clients before the Web/SABR path. Metadata is
+ * fetched separately using a Web session; account tokens are never sent to the
+ * anonymous player clients. A player response alone does not prove playback.
+ */
+async function getSmartTubeDirectInfo(id, start) {
+  const apiFetch = async (input, init = {}) => {
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), 8000)
+    try {
+      return await fetch(input, { ...init, signal: abort.signal, credentials: 'omit', redirect: 'error' })
+    } finally { clearTimeout(timer) }
+  }
+  const cache = process.env.IS_ELECTRON ? new PlayerCache() : new UniversalCache(false)
+  const player = await withPlaybackTimeout(() => Player.create(cache, apiFetch), 12000)
+  const specs = {
+    tv: { type: ClientType.TV, override: 'TV', ua: Constants.CLIENTS.TV.USER_AGENT },
+    visionos: { type: ClientType.VISIONOS, override: 'VISIONOS', ua: Constants.CLIENTS.VISIONOS.USER_AGENT },
+    ios: { type: ClientType.IOS, override: 'IOS', ua: Constants.CLIENTS.IOS.USER_AGENT },
+    'android-vr': { type: ClientType.ANDROID_VR, override: 'ANDROID_VR', ua: Constants.CLIENTS.ANDROID_VR.USER_AGENT }
+  }
+  const chosen = await selectSmartClient(id, start, async kind => {
+    const spec = specs[kind]
+    const innertube = await createInnertube({ clientType: spec.type, userAgent: spec.ua, fetchFunc: apiFetch })
+    innertube.session.player = player
+    const candidate = await innertube.session.actions.execute('/player', createPlayerRequestBody(id, player.signature_timestamp, undefined, spec.override))
+    return { candidate, session: innertube.session, kind }
+  })
+  if (!chosen) return null
+  // /next supplies the full MacTube watch UI, not just a bare player.
+  const web = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.WEB, fetchFunc: apiFetch }), 8000)
+  web.session.player = player
+  const next = await withPlaybackTimeout(() => web.session.actions.execute('/next', createWatchNextRequestBody(id)), 8000)
+  const cpn = Utils.generateRandomString(16)
+  const info = new YT.VideoInfo([chosen.candidate, next], web.session.actions, cpn)
+  // The watch view needs these nodes. If YouTube returns an incomplete Web
+  // response, leave the old path in charge rather than crashing the UI.
+  if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) return null
+  await withPlaybackTimeout(() => decipherFormats(info.streaming_data.formats, player), 8000)
+  const accountGeneration = accountSessionGeneration
+  let accountClient = null
+  try { accountClient = await withPlaybackTimeout(() => getYouTubeAccountInnertube(), 5000) } catch { /* Account UI stays independent of playback. */ }
+  const { clientName, clientVersion, osName, osVersion } = chosen.session.context.client
+  return {
+    info,
+    selectedPlayer: chosen.kind,
+    smartDirect: true,
+    smartNextStage: chosen.smartNextStage,
+    poToken: undefined,
+    clientInfo: { clientName: Constants.CLIENT_NAME_IDS[clientName], clientVersion, osName, osVersion },
+    adEndTimeUnixMs: 0,
+    contentDisclosures: extractLocalContentDisclosures(info),
+    watchTracker: accountClient?.session?.logged_in && accountGeneration === accountSessionGeneration
+      ? createYouTubeWatchTracker({
+          session: accountClient.session,
+          tracking: chosen.candidate.data.playbackTracking,
+          cpn,
+          isActive: () => accountGeneration === accountSessionGeneration && accountInnertube === accountClient,
+        })
+      : null
+  }
+}
+
+/**
  * @param {string} id
  * @param {{ playerFallbackStage?: number, enableSabr?: boolean }} [options]
  * @returns {Promise<{
@@ -2361,7 +2425,15 @@ function createWatchNextRequestBody(videoId) {
  *   adEndTimeUnixMs: number
  * }>}
  */
-export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true } = {}) {
+export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true, smartPlayback = false } = {}) {
+  if (smartPlayback && process.env.IS_ELECTRON) {
+    try {
+      const direct = await getSmartTubeDirectInfo(id, playerFallbackStage)
+      if (direct) return direct
+    } catch {
+      console.warn('Direct playback selection was unavailable; trying the existing Web player.')
+    }
+  }
   let responseTime
   let totalAdTimeMilliseconds = 0
   const challengeState = { visitor: undefined }

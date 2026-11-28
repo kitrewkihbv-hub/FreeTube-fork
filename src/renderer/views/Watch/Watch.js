@@ -43,6 +43,7 @@ import {
 } from '../../helpers/api/invidious'
 import { sortCaptions } from '../../helpers/player/utils'
 import { MANIFEST_TYPE_SABR } from '../../helpers/player/SabrManifestParser'
+import { withPlaybackTimeout } from '../../helpers/player/smartPlayback.cjs'
 import { isDirectDashFormat, hasDirectDashPair } from '../../helpers/player/directDashRecovery.cjs'
 import { isGoogleVideoDirect } from '../../helpers/player/directClientSelection.cjs'
 import { useI18n } from 'vue-i18n'
@@ -198,6 +199,8 @@ export default defineComponent({
 
       isReloadingView: false,
       selectedPlayer: 'web',
+      smartDirect: false,
+      smartNextStage: 0,
       sabrRecoveryVideoId: null,
       sabrRecoveryAttempts: 0,
       sabrRecoveryPosition: 0,
@@ -479,6 +482,8 @@ export default defineComponent({
       this.musicPlaying = false
       this.musicCurrentTime = 0
       this.selectedPlayer = 'web'
+      this.smartDirect = false
+      this.smartNextStage = 0
       this.isLoading = true
       this.isFamilyFriendly = false
       this.isLive = false
@@ -595,11 +600,18 @@ export default defineComponent({
         this.isLoading = true
       }
 
+      const requestedVideoId = this.videoId
       try {
         // Settings changes apply on the next video/player reload, not mid-stream.
-        const enableSabr = this.enableSabr
+        const videoInfo = await withPlaybackTimeout(
+          () => getLocalVideoInfo(requestedVideoId, { playerFallbackStage, enableSabr: this.enableSabr, smartPlayback: true }),
+          90000
+        )
+        if (this.videoId !== requestedVideoId || this.$route.params.id !== requestedVideoId) return
+        const enableSabr = videoInfo.smartDirect ? false : this.enableSabr
+        this.smartDirect = !!videoInfo.smartDirect
+        this.smartNextStage = videoInfo.smartNextStage ?? 0
         this.sabrPlaybackEnabled = enableSabr
-        const videoInfo = await getLocalVideoInfo(this.videoId, { playerFallbackStage, enableSabr })
         const { info: result, poToken, clientInfo, adEndTimeUnixMs, contentDisclosures, watchTracker } = videoInfo
         this.accountWatchTracker = watchTracker ?? null
         this.selectedPlayer = videoInfo.selectedPlayer ?? 'web'
@@ -1084,6 +1096,7 @@ export default defineComponent({
         this.isLoading = false
         this.updateTitle()
       } catch (err) {
+        if (this.videoId !== requestedVideoId || this.$route.params.id !== requestedVideoId) return
         console.error(err)
         if (this.backendPreference === 'local' && this.backendFallback && !err.toString().includes('private') && !err.toString().includes('unavailable')) {
           const errorMessage = this.t('Local API Error (Click to copy)')
@@ -1745,7 +1758,7 @@ export default defineComponent({
             // In direct mode, try the next anonymous client after a media 403.
             if (!this.sabrPlaybackEnabled && this.videoPlayerLoaded && !this.isReloadingView && !this.sabrRecoveryPending &&
                 (this.sabrRecoveryVideoId !== this.videoId || this.sabrRecoveryAttempts < 2)) {
-              const stage = this.selectedPlayer === 'ios' ? 1 : this.selectedPlayer === 'android-vr' ? 2 : null
+              const stage = this.smartDirect ? this.smartNextStage : this.selectedPlayer === 'ios' ? 1 : this.selectedPlayer === 'android-vr' ? 2 : null
               if (stage !== null) {
                 this.onSabrReloadRequested(stage)
                 return
@@ -1764,9 +1777,11 @@ export default defineComponent({
             // A playable response may fail at the media server. Try the next
             // client once: authenticated TV embed → anonymous embed → VR → Web.
             if (this.selectedPlayer !== 'web' && !this.videoPlayerLoaded && !this.isReloadingView) {
-              const nextStage = !this.sabrPlaybackEnabled
-                ? (this.selectedPlayer === 'ios' ? 1 : 2)
-                : (this.selectedPlayer === 'authenticated-embedded' ? 1 : this.selectedPlayer === 'embedded' ? 2 : 3)
+              const nextStage = this.smartDirect
+                ? this.smartNextStage
+                : !this.sabrPlaybackEnabled
+                    ? (this.selectedPlayer === 'ios' ? 1 : 2)
+                    : (this.selectedPlayer === 'authenticated-embedded' ? 1 : this.selectedPlayer === 'embedded' ? 2 : 3)
               this.selectedPlayer = 'web'
               this.reloadView(nextStage).catch(() => { this.errorMessage = '[BAD_HTTP_STATUS: 403] Playback request was rejected.' })
               return
@@ -1837,7 +1852,7 @@ export default defineComponent({
      * @param {boolean} directOnly
      */
     createLocalDashManifest: async function (videoInfo, includeThumbnails = false, directOnly = false) {
-      const xmlData = await videoInfo.toDash({
+      const xmlData = await withPlaybackTimeout(() => videoInfo.toDash({
         format_filter: directOnly
           ? format => !isDirectDashFormat(format) ||
             !isGoogleVideoDirect({ url: format.url, signatureCipher: format.signature_cipher, cipher: format.cipher })
@@ -1845,7 +1860,7 @@ export default defineComponent({
         manifest_options: {
           include_thumbnails: includeThumbnails,
         },
-      })
+      }), 20000)
 
       return `data:application/dash+xml;charset=UTF-8,${encodeURIComponent(xmlData)}`
     },

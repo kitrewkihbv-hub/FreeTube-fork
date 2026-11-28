@@ -32,10 +32,10 @@ function directStreamQuality(data, videoId) {
   if ((data.videoDetails?.isLive || data.videoDetails?.isPostLiveDvr) &&
       (isTrustedYouTubeManifest(streams.hlsManifestUrl) || isTrustedYouTubeManifest(streams.dashManifestUrl))) return 2
   const indexed = (streams.adaptiveFormats || []).filter(format =>
-    format.type !== 'FORMAT_STREAM_TYPE_OTF' && format.initRange && format.indexRange && isGoogleVideoDirect(format))
+    format.type !== 'FORMAT_STREAM_TYPE_OTF' && !format.drmFamilies?.length && !format.drmTrackType && format.initRange && format.indexRange && isGoogleVideoDirect(format))
   if (indexed.some(format => format.mimeType?.startsWith('audio/')) &&
       indexed.some(format => format.mimeType?.startsWith('video/'))) return 2
-  if ((streams.formats || []).some(format => isGoogleVideoDirect(format) &&
+  if ((streams.formats || []).some(format => !format.drmFamilies?.length && !format.drmTrackType && isGoogleVideoDirect(format) &&
       format.mimeType?.startsWith('video/') && (format.audioQuality || format.audioBitrate))) return 1
   return 0
 }

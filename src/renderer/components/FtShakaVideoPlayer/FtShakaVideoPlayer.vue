@@ -176,6 +176,7 @@
 <script setup>
 import { FontAwesomeIcon, FontAwesomeLayers } from '@fortawesome/vue-fontawesome'
 import shaka from 'shaka-player'
+import { originalAudioTrack } from '../../helpers/player/smartPlayback.cjs'
 import { VideoZoomButton } from './player-components/VideoZoomButton'
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -219,6 +220,7 @@ import {
 import { MANIFEST_TYPE_SABR } from '../../helpers/player/SabrManifestParser.js'
 import { setupSabrScheme } from '../../helpers/player/SabrSchemePlugin.js'
 
+// Preserve all available audio tracks while preferring the original on first load.
 const props = defineProps({
   format: {
     type: String,
@@ -276,6 +278,10 @@ const props = defineProps({
   channelId: {
     type: String,
     default: ''
+  },
+  preferOriginalAudio: {
+    type: Boolean,
+    default: false
   },
   title: {
     type: String,
@@ -2958,9 +2964,17 @@ async function performFirstLoad() {
     try {
       await player.load(props.manifestSrc, props.startTime, props.manifestMimeType)
 
+      const original = props.preferOriginalAudio ? originalAudioTrack(player.getAudioTracks()) : null
+      if (original) {
+        if (!original.active) {
+          original.codecs = null
+          player.selectAudioTrack(original)
+        }
+      }
+
       if (defaultQuality.value !== 'auto') {
         if (props.format === 'dash') {
-          setDashQuality(defaultQuality.value)
+          setDashQuality(defaultQuality.value, undefined, original?.label || undefined)
         } else {
           let variants = player.getVariantTracks()
 

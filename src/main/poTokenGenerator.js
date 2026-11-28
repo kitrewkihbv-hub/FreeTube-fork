@@ -246,7 +246,14 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       await load('https://www.youtube.com/')
       if (new URL(contents.getURL()).origin !== 'https://www.youtube.com') throw new Error('Page redirected to a different origin')
       stage = 'youtube-page-visitor'
-      const visitor = await contents.executeJavaScript("typeof ytcfg !== 'undefined' ? (ytcfg.get('VISITOR_DATA') || ytcfg.get('INNERTUBE_CONTEXT')?.client?.visitorData || null) : null")
+      let visitorTimeout
+      let visitor
+      try {
+        visitor = await Promise.race([
+          contents.executeJavaScript("typeof ytcfg !== 'undefined' ? (ytcfg.get('VISITOR_DATA') || ytcfg.get('INNERTUBE_CONTEXT')?.client?.visitorData || null) : null"),
+          new Promise((resolve, reject) => { visitorTimeout = setTimeout(() => reject(new Error('Page visitor timed out')), 8000) })
+        ])
+      } finally { clearTimeout(visitorTimeout) }
       if (typeof visitor !== 'string' || !visitor) throw new Error('Page visitor unavailable')
       stage = 'youtube-page-challenge'
       const poToken = await mint(visitor, true)

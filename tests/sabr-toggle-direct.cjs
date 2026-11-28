@@ -106,7 +106,7 @@ async function testWatchSelection() {
   const settings = fs.readFileSync('src/renderer/store/modules/settings.js', 'utf8')
   const ui = fs.readFileSync('src/renderer/components/PlayerSettings/PlayerSettings.vue', 'utf8')
   assert.match(settings, /enableSabr: true/); assert.match(ui, /store\.dispatch\('updateEnableSabr', value\)/)
-  assert.match(source, /getLocalVideoInfo\(this\.videoId, \{ playerFallbackStage, enableSabr \}\)/)
+  assert.match(source, /getLocalVideoInfo\(requestedVideoId, \{ playerFallbackStage, enableSabr: this\.enableSabr, smartPlayback: true \}\)/)
   const filterPos = source.indexOf('format_filter: directOnly')
   assert.ok(filterPos > 0); assert.match(source.slice(filterPos, filterPos + 220), /isGoogleVideoDirect/)
 }
