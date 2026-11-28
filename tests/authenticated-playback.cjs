@@ -106,7 +106,7 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
   const account = { session: { logged_in: true, actions: { execute: async () => { throw Error('account player prohibited') } } } }
   let context
   const makeSession = (kind, value, visitor, token) => ({ context: { client: { clientName: kind === 'ios' ? 'iOS' : 'ANDROID_VR', clientVersion: '1', visitorData: visitor } }, actions: { execute: async (_path, body) => {
-    events.push(kind); assert.equal(body.serviceIntegrityDimensions.poToken, token)
+    events.push(kind); assert.equal(body.serviceIntegrityDimensions.poToken, token); assert.equal(visitor, 'page-visitor')
     if (value instanceof Error) throw value
     return { data: value }
   } } })
@@ -121,12 +121,12 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
     process: { env: { IS_ELECTRON: true } }, accountSessionGeneration: 0, accountInnertube: account,
     getYouTubeAccountInnertube: async () => account,
     getWatchHTMLWatchPage: async (_id, fetchFunc) => ({ session: { context: webContext, actions: { execute: async (path, body) => {
-      assert.equal(path, '/player'); events.push('web'); assert.equal(body.client, 'WEB'); assert.equal(body.serviceIntegrityDimensions.poToken, 'proof')
+      assert.equal(path, '/player'); events.push('web'); assert.equal(body.client, 'WEB'); assert.equal(body.serviceIntegrityDimensions.poToken, 'proof-for-secret')
       if (invalidate) vm.runInContext('accountSessionGeneration++', context)
-      if (!unknown) await fetchFunc({ url: 'https://www.youtube.com/youtubei/v1/player' }, { headers: new Headers({ 'x-goog-visitor-id': mismatch ? 'other' : 'challenge-visitor' }), body: JSON.stringify({ context: { client: { clientName: 'WEB', visitorData: 'challenge-visitor' } }, serviceIntegrityDimensions: { poToken: 'proof' } }) })
+      if (!unknown) await fetchFunc({ url: 'https://www.youtube.com/youtubei/v1/player' }, { headers: new Headers({ 'x-goog-visitor-id': mismatch ? 'other' : 'page-visitor' }), body: JSON.stringify({ context: { client: { clientName: 'WEB', visitorData: 'page-visitor' } }, serviceIntegrityDimensions: { poToken: 'proof-for-secret' } }) })
       return { data: webResponse }
     } } }, playerResponse: staleHtml, nextResponse: { metadata: 'next' }, initialAttestationData: {}, ytConfig: {}, playerId: 'player' }),
-    window: { ftElectron: { generatePoToken: async (_id, raw, _att, _config, force) => { events.push('mint'); assert.equal(JSON.parse(raw).client.visitorData, 'challenge-visitor'); assert.equal(force, true); return emptyProof ? '' : 'proof' } } },
+    window: { ftElectron: { generatePoToken: async (_id, raw, _att, _config) => { events.push('mint'); assert.equal(JSON.parse(raw).client.visitorData, 'challenge-visitor'); return emptyProof ? { poToken: '', visitorData: 'page-visitor' } : { poToken: 'proof-for-secret', visitorData: 'page-visitor', source: 'youtube-page' } } } },
     selectDirectClient, isTrustedYouTubeManifest, observeWebPlayerRequest, summarizeCandidate, summarizeRequestFailure,
     createIosVideoSession: async (visitor, token) => makeSession('ios', ios, visitor, token),
     createAndroidVrVideoSession: async (visitor, token) => makeSession('vr', vr, visitor, token),
@@ -149,12 +149,12 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
   assert.equal(result.info.player, selected === 'ios' ? ios : selected === 'vr' ? vr : webResponse)
   assert.equal(result.info.next.metadata, 'next')
   if (webStatus !== 'LOGIN_REQUIRED' || selected !== 'web') {
-    assert.equal(result.poToken, 'proof')
+    assert.equal(result.poToken, 'proof-for-secret')
     assert.equal(trackerArgs.length, invalidate ? 0 : 1)
     if (trackerArgs.length) assert.equal(trackerArgs[0].session, account.session)
   }
-  assert.ok(!logs.join(' ').includes('challenge-visitor'))
-  assert.ok(!logs.join(' ').includes('proof'))
+  assert.ok(!logs.join(' ').includes('challenge-visitor')); assert.ok(!logs.join(' ').includes('page-visitor'))
+  assert.ok(!logs.join(' ').includes('proof-for-secret'))
   if (selected === 'web') assert.ok(logs.some(line => line.includes('visitorData match: true')))
 }
 

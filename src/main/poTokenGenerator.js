@@ -1,4 +1,5 @@
-import { session, WebContentsView } from 'electron'
+import { session, BrowserWindow } from 'electron'
+import { formatPoFailure } from './poTokenErrors.cjs'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
 
@@ -33,7 +34,7 @@ function enqueueAsyncFunction(func, ...args) {
 
 // #endregion queue
 
-let firstTime = true
+let initialized = false
 
 /**
  * Generates a content-bound poToken (proof of origin token) using `bgutils-js`.
@@ -47,15 +48,9 @@ let firstTime = true
  * @param {string} initialAttestationData
  * @param {string} ytConfig
  * @param {string|undefined} proxyUrl
- * @param {boolean} forceNewChallenge
- * @returns {Promise<string>}
+ * @returns {Promise<{poToken: string, visitorData: string, source: string}>}
  */
-export function generatePoToken(videoId, context, initialAttestationData, ytConfig, proxyUrl, forceNewChallenge = false) {
-  if (firstTime) {
-    firstTime = false
-    enqueueAsyncFunction(sharedInit)
-  }
-
+export function generatePoToken(videoId, context, initialAttestationData, ytConfig, proxyUrl) {
   // We use a promise queue instead of running the `internalGeneratePotoken` function directly
   // so that we can reuse the same session by clearing all data
   // associated with the session before triggering generating the next PO token.
@@ -68,11 +63,22 @@ export function generatePoToken(videoId, context, initialAttestationData, ytConf
   // - https://github.com/FreeTubeApp/FreeTube/issues/8640
   // - https://github.com/electron/electron/pull/46131
   // - https://github.com/electron/electron/commit/bac2f46ba981cc1763c0485cec44813c1d07fa18
-  const potokenPromise = enqueueAsyncFunction(internalGeneratePotoken, videoId, context, initialAttestationData, ytConfig, proxyUrl, forceNewChallenge)
+  const potokenPromise = enqueueAsyncFunction(async () => {
+    if (!initialized) {
+      try {
+        await sharedInit()
+        initialized = true
+      } catch (error) {
+        console.error(formatPoFailure('initialization', error))
+        return Promise.reject(new Error('YouTube proof generation failed at initialization; see [PO-Token] diagnostics.'))
+      }
+    }
+    return internalGeneratePotoken(videoId, context, initialAttestationData, ytConfig, proxyUrl)
+  })
 
   // schedule the cleanup separately,
   // so that we can return the potoken without having to wait until the cleanup is done
-  enqueueAsyncFunction(cleanupSession)
+  enqueueAsyncFunction(cleanupSession).catch(error => console.warn(formatPoFailure('cleanup', error)))
 
   return potokenPromise
 }
@@ -91,7 +97,7 @@ async function sharedInit() {
   // eslint-disable-next-line n/no-callback-literal
   theSession.setPermissionRequestHandler((webContents, permission, callback) => callback(false))
 
-  theSession.setUserAgent(session.defaultSession.getUserAgent())
+  theSession.setUserAgent(session.defaultSession.getUserAgent().split(' ').filter(part => !/Electron|MacTube|FreeTube/i.test(part)).join(' '))
 
   theSession.webRequest.onBeforeSendHeaders({
     urls: ['https://www.google.com/js/*', 'https://www.youtube.com/youtubei/*']
@@ -143,7 +149,7 @@ async function sharedInit() {
 
   const scriptExportMatch = scriptContent.match(/export{(\w+) as default};/)
 
-  cachedScript = scriptContent.replace(scriptExportMatch[0], `;${scriptExportMatch[1]}(FT_PARAMS)`)
+  cachedScript = scriptContent.replace(scriptExportMatch[0], `;return await ${scriptExportMatch[1]}(FT_PARAMS)`)
 }
 
 /**
@@ -152,19 +158,24 @@ async function sharedInit() {
  * @param {string} initialAttestationData
  * @param {string} ytConfig
  * @param {string|undefined} proxyUrl
- * @param {boolean} forceNewChallenge
- * @returns {Promise<string>}
+ * @returns {Promise<{poToken: string, visitorData: string, source: string}>}
  */
-async function internalGeneratePotoken(videoId, context, initialAttestationData, ytConfig, proxyUrl, forceNewChallenge) {
-  let webContentsView
-
+async function internalGeneratePotoken(videoId, context, initialAttestationData, ytConfig, proxyUrl) {
+  let window
+  let stage = 'proxy'
+  const originalContext = JSON.parse(context)
+  const originalVisitor = originalContext.client?.visitorData
+  if (typeof originalVisitor !== 'string' || !originalVisitor) throw new Error('PO token visitor unavailable')
   try {
-    // This reused private session must follow system VPN/proxy settings when
-    // the explicit app proxy is removed, rather than retaining a stale proxy.
     await theSession.setProxy(proxyUrl ? { proxyRules: proxyUrl } : { mode: 'system' })
-
-    webContentsView = new WebContentsView({
+    stage = 'window'
+    window = new BrowserWindow({
+      show: false,
+      width: 1920,
+      height: 1080,
       webPreferences: {
+        webSecurity: true,
+        nodeIntegration: false,
         backgroundThrottling: false,
         safeDialogs: true,
         sandbox: true,
@@ -175,37 +186,17 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
         disableBlinkFeatures: 'ElectronCSSCornerSmoothing'
       }
     })
-
-    webContentsView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    webContentsView.webContents.on('will-navigate', (event) => event.preventDefault())
-
-    webContentsView.webContents.setAudioMuted(true)
-    webContentsView.setBounds({
-      x: 0,
-      y: 0,
-      width: 1920,
-      height: 1080
+    const contents = window.webContents
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', event => event.preventDefault())
+    contents.on('will-redirect', (event, url) => {
+      try {
+        if (new URL(url).origin !== 'https://www.youtube.com') event.preventDefault()
+      } catch { event.preventDefault() }
     })
-
-    webContentsView.webContents.debugger.attach()
-
-    // Use a real YouTube origin in this isolated, offscreen, sandboxed session.
-    // It has no access to the main session's account cookies or local storage.
-    let timeout
-    try {
-      await Promise.race([
-        webContentsView.webContents.loadURL('https://www.youtube.com/'),
-        new Promise((resolve, reject) => { timeout = setTimeout(() => reject(new Error('YouTube challenge page timed out')), 20000) })
-      ])
-    } finally {
-      clearTimeout(timeout)
-    }
-
-    if (new URL(webContentsView.webContents.getURL()).origin !== 'https://www.youtube.com') {
-      throw new Error('YouTube challenge page redirected to a different origin')
-    }
-
-    await webContentsView.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+    contents.setAudioMuted(true)
+    contents.debugger.attach()
+    await contents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
       width: 1920,
       height: 1080,
       deviceScaleFactor: 1,
@@ -214,31 +205,75 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       screenHeight: 1080,
       positionX: 0,
       positionY: 0,
-      screenOrientation: {
-        type: 'landscapePrimary',
-        angle: 0
-      }
+      screenOrientation: { type: 'landscapePrimary', angle: 0 }
     })
 
-    const script = cachedScript.replace('FT_PARAMS', `${JSON.stringify(videoId)},${context},${initialAttestationData},${ytConfig},${JSON.stringify(forceNewChallenge)}`)
+    const load = async (url, options) => {
+      let timeout
+      try {
+        await Promise.race([
+          contents.loadURL(url, options),
+          new Promise((resolve, reject) => { timeout = setTimeout(() => reject(new Error('Page load timed out')), 20000) })
+        ])
+      } finally { clearTimeout(timeout) }
+    }
+    const mint = async (visitor, fresh) => {
+      const mintContext = JSON.parse(context)
+      mintContext.client.visitorData = visitor
+      const script = cachedScript.replace('FT_PARAMS', () => `${JSON.stringify(videoId)},${JSON.stringify(mintContext)},${initialAttestationData},${ytConfig},${JSON.stringify(fresh)}`)
+      // Catch inside the page so Electron does not replace the underlying
+      // exception with the generic "Script failed to execute" message.
+      const wrapped = `(async () => { try { ${script} } catch (error) { return { __ftError: true, message: String(error?.message || ''), stack: String(error?.stack || ''), stage: String(error?.poStage || '') } } })()`
+      let timeout
+      try {
+        const result = await Promise.race([
+          contents.executeJavaScript(wrapped),
+          new Promise((resolve, reject) => { timeout = setTimeout(() => reject(new Error('Proof generation timed out')), 30000) })
+        ])
+        if (result?.__ftError) {
+          const error = new Error(result.message)
+          error.stack = result.stack
+          error.poStage = result.stage
+          throw error
+        }
+        if (typeof result !== 'string' || !result.trim()) throw new Error('BotGuard returned an empty proof token')
+        return result
+      } finally { clearTimeout(timeout) }
+    }
 
-    let mintTimeout
     try {
-      return await Promise.race([
-        webContentsView.webContents.executeJavaScript(script),
-        new Promise((resolve, reject) => { mintTimeout = setTimeout(() => reject(new Error('YouTube proof generation timed out')), 30000) })
-      ])
-    } finally {
-      clearTimeout(mintTimeout)
+      stage = 'youtube-page-load'
+      await load('https://www.youtube.com/')
+      if (new URL(contents.getURL()).origin !== 'https://www.youtube.com') throw new Error('Page redirected to a different origin')
+      stage = 'youtube-page-visitor'
+      const visitor = await contents.executeJavaScript("typeof ytcfg !== 'undefined' ? (ytcfg.get('VISITOR_DATA') || ytcfg.get('INNERTUBE_CONTEXT')?.client?.visitorData || null) : null")
+      if (typeof visitor !== 'string' || !visitor) throw new Error('Page visitor unavailable')
+      stage = 'youtube-page-challenge'
+      const poToken = await mint(visitor, true)
+      return { poToken, visitorData: visitor, source: 'youtube-page' }
+    } catch (error) {
+      console.warn(formatPoFailure(stage, error))
+      // Build 41's embedded challenge path is retained as a compatibility
+      // fallback, bound to the original visitor. It is not a real origin.
+      stage = 'compatibility-page-load'
+      await load('data:text/html,<!DOCTYPE html><html lang="en"><head><title></title></head><body></body></html>', {
+        baseURLForDataURL: 'https://www.youtube.com/'
+      })
+      stage = 'compatibility-challenge'
+      const poToken = await mint(originalVisitor, false)
+      return { poToken, visitorData: originalVisitor, source: 'compatibility' }
     }
+  } catch (error) {
+    console.error(formatPoFailure(stage, error))
+    // Do not send potentially sensitive errors over IPC or expose them in UI.
+    return Promise.reject(new Error(`YouTube proof generation failed at ${stage}; see [PO-Token] diagnostics.`))
   } finally {
-    if (webContentsView) {
-      webContentsView.webContents.close({ waitForBeforeUnload: false })
-    }
+    if (window && !window.isDestroyed()) window.destroy()
   }
 }
 
 async function cleanupSession() {
+  if (!theSession) return
   await theSession.closeAllConnections()
   await theSession.clearData()
 }

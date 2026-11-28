@@ -75,9 +75,9 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 42 mints a fresh video-bound Web proof in an isolated offscreen Electron YouTube context, then requests an anonymous Web player response with the same visitor and proof. SABR receives that proof in its existing protobuf payload. Console diagnostics report locally observed matching and token length, not the token or visitor value; matching does not prove YouTube accepts it. A real YouTube page runs in a temporary sandboxed session without the app account cookies; its data is cleared between tokens. The system or configured app proxy applies.
+          Experimental Build 43 replaces Build 42's token window with a hidden, sandboxed Electron BrowserWindow using a temporary isolated session and Chrome-style user agent. It obtains the page visitor and uses it for a fresh challenge, then sends the returned proof and visitor together to the anonymous Web player. If that attempt fails, it retries once using the Build 41 compatibility data-page challenge with the original Web visitor; that fallback is not a real YouTube origin. It does not cache a video-bound proof across videos. CSP and web security remain enabled.
 
-          Player Settings retains the SABR switch. With SABR off, anonymous iOS and Android VR are attempted first, then Web. They may not provide any usable direct streams. Diagnostic output includes recognized playability reasons, status and stream counts while redacting unknown server text and network errors. TV OAuth remains for account features and optional watch reporting, not SABR player requests. Some age-restricted content may be unavailable. This is an experiment, not a confirmed fix for the 0:59/403 freeze. No real Mac, YouTube account, affected video, proxy or VPN playback was tested.
+          Main-process [PO-Token] diagnostics report failure stage, category, and redacted stack frames; the messages, function names and locations are intentionally removed because they can contain credentials or signed URLs. The player checks local visitor/proof consistency, which does not prove YouTube accepts it. The experiment may fail or return the same 403; real Mac, account and affected-video playback was not tested. TV OAuth remains for account features and optional watch reporting, not SABR player requests. The SABR switch and anonymous direct-client fallback remain available; direct streams are not guaranteed.
 
           The macOS Übersicht title file at /tmp/mactube_np.txt now has a fourth thumbnail URL field and is updated on in-page navigation. PLAYING means the window has a nonempty page title, not necessarily that media is playing. Page titles can be recorded outside Music. Opening the thumbnail URL contacts YouTube. The file is removed on window close or quit when possible.
 
@@ -91,7 +91,7 @@ jobs:
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-42 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-42)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-43 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-43)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -111,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-42 --pattern '*.zip' --dir assets
+          gh release download mac-build-43 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -139,4 +139,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-42 --draft=false
+        run: gh release edit mac-build-43 --draft=false

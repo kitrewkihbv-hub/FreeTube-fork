@@ -2420,7 +2420,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
 
   // Freeze the exact visitor/context used for this video's challenge.
   const challengeContext = deepCopy(htmlExtracts.session.context)
-  const challengeVisitor = challengeContext.client?.visitorData
+  let challengeVisitor = challengeContext.client?.visitorData
   challengeState.visitor = challengeVisitor
   if (process.env.IS_ELECTRON && (typeof challengeVisitor !== 'string' || !challengeVisitor)) {
     throw new Error('YouTube did not provide a visitor ID for playback.')
@@ -2428,21 +2428,27 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
 
   if (process.env.IS_ELECTRON) {
     try {
-      contentPoToken = await window.ftElectron.generatePoToken(
+      const proof = await window.ftElectron.generatePoToken(
         id,
         JSON.stringify(challengeContext),
         JSON.stringify(htmlExtracts.initialAttestationData),
-        JSON.stringify(htmlExtracts.ytConfig),
-        true
+        JSON.stringify(htmlExtracts.ytConfig)
       )
 
-      if (typeof contentPoToken !== 'string' || !contentPoToken.trim()) {
-        throw new Error('BotGuard returned an empty proof token')
+      if (typeof proof?.poToken !== 'string' || !proof.poToken.trim() ||
+          typeof proof.visitorData !== 'string' || !proof.visitorData) {
+        throw new Error('BotGuard returned an invalid proof pair')
       }
+      contentPoToken = proof.poToken
+      challengeVisitor = proof.visitorData
+      challengeState.visitor = challengeVisitor
+      htmlExtracts.session.context.client.visitorData = challengeVisitor
+      console.warn(`[PO-Token] proof source: ${proof.source === 'youtube-page' ? 'youtube-page' : 'compatibility'}`)
       player.po_token = contentPoToken
-    } catch {
-      console.warn('[SABR-Debug] poToken length: 0, visitorData match: unknown, player token match: unknown (token generation failed)')
-      throw new Error('YouTube proof token generation failed. Please retry.')
+    } catch (error) {
+      const failureStage = typeof error?.message === 'string' ? error.message.match(/failed at (youtube-page-load|youtube-page-visitor|youtube-page-challenge|compatibility-page-load|compatibility-challenge|initialization|proxy|window)/)?.[1] : undefined
+      console.warn(`[SABR-Debug] poToken length: 0, visitorData match: unknown, player token match: unknown (token generation failed: ${failureStage || 'unknown'}); see main-process [PO-Token] diagnostics`)
+      return Promise.reject(new Error(`YouTube proof token generation failed (${failureStage || 'unknown'}). Please retry.`))
     }
   }
 

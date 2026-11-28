@@ -1414,9 +1414,9 @@ function runApp() {
     })
   })
 
-  ipcMain.handle(IpcChannels.GENERATE_PO_TOKEN, (event, videoId, context, initialAttestationData, ytConfig, forceNewChallenge) => {
+  ipcMain.handle(IpcChannels.GENERATE_PO_TOKEN, (event, videoId, context, initialAttestationData, ytConfig) => {
     if (isFreeTubeUrl(event.senderFrame.url)) {
-      return generatePoToken(videoId, context, initialAttestationData, ytConfig, proxyUrl, forceNewChallenge === true)
+      return generatePoToken(videoId, context, initialAttestationData, ytConfig, proxyUrl)
     }
   })
 

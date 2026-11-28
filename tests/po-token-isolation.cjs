@@ -1,54 +1,77 @@
-// Exercise the real main-process queue with a fake Electron session/view.
+// Exercise the real queued main-process generator against fake Electron APIs.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 const { join } = require('node:path')
+const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
 
 ;(async () => {
-  const events = []
-  let redirect = false
+  const events = [], logs = []
+  let pageFailure = false, compatFailure = false, redirect = false, failInit = true
   const mockSession = {
     setPermissionCheckHandler(fn) { assert.equal(fn(), false) },
-    setPermissionRequestHandler() {}, setUserAgent() {},
+    setPermissionRequestHandler() {}, setUserAgent(ua) { assert.doesNotMatch(ua, /Electron|MacTube/) },
     webRequest: { onBeforeSendHeaders() {}, onHeadersReceived() {}, onBeforeRequest() {} },
     async setProxy(config) { events.push(['proxy', config]) },
     async closeAllConnections() { events.push(['disconnect']) },
     async clearData() { events.push(['clear']) },
   }
-  class WebContentsView {
+  class BrowserWindow {
     constructor(options) {
-      assert.equal(options.webPreferences.session, mockSession)
-      assert.equal(options.webPreferences.sandbox, true)
-      assert.equal(options.webPreferences.contextIsolation, true)
+      assert.equal(options.show, false); assert.equal(options.webPreferences.session, mockSession)
+      assert.equal(options.webPreferences.webSecurity, true); assert.equal(options.webPreferences.nodeIntegration, false)
+      assert.equal(options.webPreferences.sandbox, true); assert.equal(options.webPreferences.contextIsolation, true)
       assert.equal(options.webPreferences.offscreen, true)
+      let url
       this.webContents = {
         debugger: { attach() {}, async sendCommand() {} },
         setWindowOpenHandler(fn) { assert.equal(fn().action, 'deny') },
-        on(event, fn) { if (event === 'will-navigate') { let prevented = false; fn({ preventDefault: () => { prevented = true } }); assert.equal(prevented, true) } },
+        on(event, fn) { if (event === 'will-navigate') { let prevented = false; fn({ preventDefault: () => { prevented = true } }); assert.equal(prevented, true) } if (event === 'will-redirect') { let prevented = false; const ev = { preventDefault: () => { prevented = true } }; fn(ev, 'https://www.youtube.com/ok'); assert.equal(prevented, false); fn(ev, 'https://evil.example/'); assert.equal(prevented, true) } },
         setAudioMuted() {},
-        async loadURL(url) { assert.equal(url, 'https://www.youtube.com/'); events.push(['load']) },
-        getURL() { return redirect ? 'https://evil.example/' : 'https://www.youtube.com/' },
-        async executeJavaScript(script) { assert.ok(script.includes('video123456')); events.push(['mint']); return 'proof' },
-        close() { events.push(['close']) },
+        async loadURL(value) { url = value; events.push(['load', value.startsWith('https:') ? 'web' : 'compat']) },
+        getURL() { return redirect ? 'https://evil.example/' : url },
+        async executeJavaScript(script) {
+          if (script.startsWith('typeof ytcfg')) return 'page-visitor'
+          const isWeb = url.startsWith('https:')
+          const scriptContext = vm.createContext({ minted: (...args) => {
+            events.push(['mint', ...args])
+            if (isWeb && pageFailure) { const e = new Error('Content Security Policy https://secret.example/?token=abc'); e.poStage = 'interpreter-execute'; throw e }
+            if (!isWeb && compatFailure) { const e = new Error('BotGuard challenge request failed with status 403'); e.poStage = 'attestation'; throw e }
+            return 'proof-for-' + args[0]
+          } })
+          return vm.runInContext(script, scriptContext)
+        },
       }
     }
-    setBounds() {}
+    isDestroyed() { return false }
+    destroy() { events.push(['destroy']) }
   }
-  const session = { fromPartition(name, options) { assert.equal(name, 'potoken'); assert.equal(options.cache, false); return mockSession }, defaultSession: { getUserAgent: () => 'UA' } }
+  const session = { fromPartition(name, options) { assert.equal(name, 'potoken'); assert.equal(options.cache, false); return mockSession }, defaultSession: { getUserAgent: () => 'Mozilla Chrome/1 Electron/45 MacTube/1' } }
   const source = fs.readFileSync('src/main/poTokenGenerator.js', 'utf8').replace(/^import .*$/gm, '').replace('export function generatePoToken', 'function generatePoToken')
-  const ctx = vm.createContext({ session, WebContentsView, readFile: async () => 'export{x as default};', join, __dirname: '/', process: { env: { NODE_ENV: 'test' } }, setTimeout, clearTimeout, URL })
+  const ctx = vm.createContext({ session, BrowserWindow, formatPoFailure, readFile: async () => { if (failInit) { failInit = false; throw Error('read failure') }; return 'async function x(id,c,a,y,f){return minted(id,c.client.visitorData,f)};export{x as default};' }, join, __dirname: '/', process: { env: { NODE_ENV: 'test' } }, setTimeout, clearTimeout, URL, console: { warn: x => logs.push(x), error: x => logs.push(x) } })
   vm.runInContext(source, ctx)
-  assert.equal(await ctx.generatePoToken('video123456', '{}', '{}', '{}', 'http://proxy:1234', true), 'proof')
-  redirect = true
-  await assert.rejects(ctx.generatePoToken('video123456', '{}', '{}', '{}', undefined, true), /different origin/)
-  // Queue a third task to ensure cleanup of the failed task has completed.
-  redirect = false
-  assert.equal(await ctx.generatePoToken('video123456', '{}', '{}', '{}', undefined, true), 'proof')
-  assert.equal(events.filter(x => x[0] === 'load').length, 3)
-  assert.equal(events.filter(x => x[0] === 'mint').length, 2)
-  assert.ok(events.filter(x => x[0] === 'clear').length >= 2)
-  assert.equal(events.filter(x => x[0] === 'close').length, 3)
-  assert.equal(events.filter(x => x[0] === 'proxy')[0][1].proxyRules, 'http://proxy:1234')
-  assert.equal(events.filter(x => x[0] === 'proxy')[1][1].mode, 'system')
-  console.log('Proof generator isolated-origin, cleanup, navigation and proxy tests passed')
+  const request = (video, proxy) => ctx.generatePoToken(video, JSON.stringify({ client: { visitorData: 'watch-visitor' } }), '{}', '{}', proxy)
+  await assert.rejects(request('video123456'), /initialization/)
+  assert.match(logs.join('\n'), /stage=initialization/)
+  let result = await request('video123456', 'http://proxy:1234')
+  assert.equal(result.poToken, 'proof-for-video123456'); assert.equal(result.visitorData, 'page-visitor'); assert.equal(result.source, 'youtube-page')
+  assert.deepEqual(events.find(e => e[0] === 'mint').slice(1), ['video123456', 'page-visitor', true])
+  pageFailure = true
+  result = await request('video234567')
+  assert.equal(result.poToken, 'proof-for-video234567'); assert.equal(result.visitorData, 'watch-visitor'); assert.equal(result.source, 'compatibility')
+  assert.deepEqual(events.filter(e => e[0] === 'mint').slice(-2).map(e => e.slice(1)), [['video234567', 'page-visitor', true], ['video234567', 'watch-visitor', false]])
+  assert.match(logs.join('\n'), /stage=youtube-page-challenge; step=interpreter-execute; category=content security policy/)
+  assert.doesNotMatch(logs.join('\n'), /secret\.example|token=abc|page-visitor|watch-visitor/)
+  compatFailure = true
+  await assert.rejects(request('video345678'), /compatibility-challenge/)
+  assert.match(logs.join('\n'), /stage=compatibility-challenge; step=attestation; category=HTTP 403/)
+  pageFailure = false; compatFailure = false; redirect = true
+  result = await request('video456789')
+  assert.equal(result.source, 'compatibility')
+  assert.match(logs.join('\n'), /unexpected redirect/)
+  assert.ok(events.filter(e => e[0] === 'clear').length >= 3)
+  assert.equal(events.filter(e => e[0] === 'destroy').length, 4)
+  assert.equal(events.filter(e => e[0] === 'proxy')[0][1].proxyRules, 'http://proxy:1234')
+  assert.equal(events.filter(e => e[0] === 'proxy')[1][1].mode, 'system')
+  console.log('Hidden proof window, fallback, paired visitors, cleanup, error redaction and proxy tests passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })
