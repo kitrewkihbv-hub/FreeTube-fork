@@ -1,5 +1,7 @@
 import { session, BrowserWindow } from 'electron'
 import { formatPoFailure } from './poTokenErrors.cjs'
+import { parseSmartProofHomepage } from './smartProofHomepage.cjs'
+import { parseLooseJSON } from 'bgutils-js/utils'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
 
@@ -117,6 +119,9 @@ export function generatePoToken(videoId, context, initialAttestationData, ytConf
 let theSession
 /** @type {string} */
 let cachedScript
+// The active challenge renderer has no account session or IPC. Its network
+// is limited to the interpreter and integrity endpoint.
+let smartProofContentsId
 
 async function sharedInit() {
   // setup session
@@ -164,9 +169,20 @@ async function sharedInit() {
     }
   })
 
-  theSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'], types: ['cspReport', 'ping'] }, (details, callback) => {
+  theSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
+    let cancel = details.resourceType === 'cspReport' || details.resourceType === 'ping'
+    if (details.webContentsId === smartProofContentsId && smartProofContentsId !== undefined) {
+      try {
+        const url = new URL(details.url)
+        const allowed = url.protocol === 'https:' && !url.username && !url.password &&
+          ((url.hostname === 'www.google.com' && url.pathname.startsWith('/js/')) ||
+           (url.hostname === 'www.youtube.com' && url.pathname.startsWith('/api/jnn/v1/')))
+        // The challenge document is a static data URL supplied by the app.
+        cancel = cancel || !(allowed || details.url.startsWith('data:text/html,'))
+      } catch { cancel = true }
+    }
     // eslint-disable-next-line n/no-callback-literal
-    callback({ cancel: true })
+    callback({ cancel })
   })
 
   // load script file
@@ -180,6 +196,60 @@ async function sharedInit() {
   const scriptExportMatch = scriptContent.match(/export{(\w+) as default};/)
 
   cachedScript = scriptContent.replace(scriptExportMatch[0], `;return await ${scriptExportMatch[1]}(FT_PARAMS)`)
+}
+
+// Electron adaptation of SmartTube's paired-homepage and visitor-first Web
+// proof sequence. It is not SmartTube's Android WebView or TV proof provider.
+async function trySmartHomepageProof(videoId) {
+  const abort = new AbortController()
+  let proofWindow
+  let stage = 'smart-homepage'
+  try {
+    const html = await boundProofOperation(async () => {
+      const response = await theSession.fetch('https://www.youtube.com/', {
+        credentials: 'omit',
+        redirect: 'error',
+        signal: abort.signal,
+        headers: { 'Accept-Language': 'en-US' }
+      })
+      if (!response.ok) throw new Error(`Homepage request failed with status ${response.status}`)
+      return response.text()
+    }, 10000)
+    const { config, attestation, context, visitor } = parseSmartProofHomepage(html, parseLooseJSON)
+    stage = 'smart-window'
+    proofWindow = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 720,
+      webPreferences: { session: theSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false }
+    })
+    smartProofContentsId = proofWindow.webContents.id
+    proofWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    proofWindow.webContents.on('will-navigate', event => event.preventDefault())
+    proofWindow.webContents.on('will-redirect', event => event.preventDefault())
+    const page = 'data:text/html,<meta http-equiv="Content-Security-Policy" content="default-src%20%27none%27%3B%20script-src%20%27unsafe-eval%27%3B%20connect-src%20https://www.youtube.com%20https://www.google.com">'
+    await boundProofOperation(() => proofWindow.loadURL(page), 8000)
+    stage = 'smart-challenge'
+    const args = [videoId, context, attestation, config, false, true].map(value => JSON.stringify(value)).join(',')
+    const script = cachedScript.replace('FT_PARAMS', () => args)
+    const wrapped = `(async () => { try { ${script} } catch (error) { return { __ftError: true, message: String(error?.message || ''), stack: String(error?.stack || ''), stage: String(error?.poStage || '') } } })()`
+    const token = await boundProofOperation(() => proofWindow.webContents.executeJavaScript(wrapped), 20000)
+    if (token?.__ftError) {
+      const error = new Error(token.message)
+      error.stack = token.stack
+      error.poStage = token.stage
+      throw error
+    }
+    if (typeof token !== 'string' || !token) throw new Error('BotGuard returned an empty proof token')
+    return { poToken: token, visitorData: visitor, webClient: context.client, source: 'smarttube-homepage' }
+  } catch (error) {
+    console.warn(formatPoFailure(stage, error))
+    return null
+  } finally {
+    abort.abort()
+    if (proofWindow && !proofWindow.isDestroyed()) proofWindow.destroy()
+    smartProofContentsId = undefined
+  }
 }
 
 /**
@@ -203,6 +273,8 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       if (error?.code === 'PO_TIMEOUT') proofSessionUnsafe = true
       throw error
     }
+    const smartProof = await trySmartHomepageProof(videoId)
+    if (smartProof) return smartProof
     stage = 'window'
     window = new BrowserWindow({
       show: false,

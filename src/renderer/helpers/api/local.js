@@ -2461,6 +2461,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
   let totalAdTimeMilliseconds = 0
   const challengeState = { visitor: undefined }
   let contentPoToken
+  let proofSource = 'unknown'
   let webPlayerObservation = null
 
   const fetchFunc = async (input, init) => {
@@ -2542,7 +2543,14 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       challengeVisitor = proof.visitorData
       challengeState.visitor = challengeVisitor
       htmlExtracts.session.context.client.visitorData = challengeVisitor
-      console.warn(`[PO-Token] proof source: ${proof.source === 'youtube-page' ? 'youtube-page' : 'compatibility'}`)
+      if (proof.source === 'smarttube-homepage') {
+        if (proof.webClient?.clientName !== 'WEB' || proof.webClient.visitorData !== challengeVisitor || typeof proof.webClient.clientVersion !== 'string') {
+          throw new Error('Invalid homepage Web proof context')
+        }
+        htmlExtracts.session.context.client = deepCopy(proof.webClient)
+      }
+      proofSource = ['smarttube-homepage', 'youtube-page', 'compatibility'].includes(proof.source) ? proof.source : 'unknown'
+      console.warn(`[PO-Token] proof source: ${proofSource}`)
       player.po_token = contentPoToken
     } catch (error) {
       if (error?.message?.includes('The proof session could not be safely reset. Restart MacTube and retry.')) {
@@ -2563,7 +2571,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
 
   // With SABR disabled, keep the account's TV OAuth out of player requests.
   // Test anonymous iOS, then VR, and finally the existing anonymous Web response.
-  if (!enableSabr && process.env.IS_ELECTRON) {
+  if (!enableSabr && process.env.IS_ELECTRON && proofSource !== 'smarttube-homepage') {
     const visitor = htmlExtracts.session.context.client.visitorData
     const attempt = async (kind) => {
       try {

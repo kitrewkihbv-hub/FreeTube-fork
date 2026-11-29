@@ -12,8 +12,9 @@ import { WebPoMinter } from 'bgutils-js/webpo'
  * @param {object} initialAttestationData
  * @param {object} ytConfig
  * @param {boolean} forceNewChallenge
+ * @param {boolean} mintVisitorFirst
  */
-export default async function (videoId, context, initialAttestationData, ytConfig, forceNewChallenge = false) {
+export default async function (videoId, context, initialAttestationData, ytConfig, forceNewChallenge = false, mintVisitorFirst = false) {
   let poStage = 'attestation'
   try {
     const requestKey = 'O43z0dpjhgX20SCx4KAo'
@@ -67,8 +68,14 @@ export default async function (videoId, context, initialAttestationData, ytConfi
       interpreterUrl = `https:${interpreterUrl}`
     }
 
+    if (mintVisitorFirst) {
+      const interpreter = new URL(interpreterUrl)
+      if (interpreter.protocol !== 'https:' || interpreter.hostname !== 'www.google.com' || !interpreter.pathname.startsWith('/js/')) {
+        throw new Error('Unexpected interpreter host')
+      }
+    }
     poStage = 'interpreter-fetch'
-    const bgScriptResponse = await fetch(interpreterUrl)
+    const bgScriptResponse = await fetch(interpreterUrl, mintVisitorFirst ? { credentials: 'omit', redirect: 'error' } : undefined)
     if (!bgScriptResponse.ok) throw new Error(`BotGuard interpreter request failed with status ${bgScriptResponse.status}`)
     const interpreterJavascript = await bgScriptResponse.text()
 
@@ -95,6 +102,7 @@ export default async function (videoId, context, initialAttestationData, ytConfi
     poStage = 'integrity-request'
     const integrityTokenResponse = await fetch(buildURL('GenerateIT', true), {
       method: 'POST',
+      ...(mintVisitorFirst ? { credentials: 'omit', redirect: 'error' } : {}),
       headers: {
         'content-type': 'application/json+protobuf',
         'x-goog-api-key': GOOG_API_KEY,
@@ -113,6 +121,14 @@ export default async function (videoId, context, initialAttestationData, ytConfi
     poStage = 'webpo-mint'
     const integrityTokenBasedMinter = await WebPoMinter.create({ integrityToken: response[0] }, webPoSignalOutput)
 
+    // SmartTube initializes the visitor-bound mint before any video-bound mint.
+    // Keep the two values distinct; this new Web proof is not reused for TV/iOS.
+    if (mintVisitorFirst) {
+      const visitor = context.client?.visitorData
+      if (typeof visitor !== 'string' || !visitor) throw new Error('PO token visitor unavailable')
+      const visitorToken = await integrityTokenBasedMinter.mintAsWebsafeString(visitor)
+      if (typeof visitorToken !== 'string' || !visitorToken) throw new Error('BotGuard returned an empty visitor proof token')
+    }
     const token = await integrityTokenBasedMinter.mintAsWebsafeString(videoId)
     if (typeof token !== 'string' || !token) throw new Error('BotGuard returned an empty proof token')
     return token

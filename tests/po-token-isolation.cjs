@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 const { join } = require('node:path')
 const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
+const { parseSmartProofHomepage } = require('../src/main/smartProofHomepage.cjs')
 
 ;(async () => {
   const events = [], logs = []
@@ -48,7 +49,7 @@ const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
   }
   const session = { fromPartition(name, options) { assert.equal(name, 'potoken'); assert.equal(options.cache, false); return mockSession }, defaultSession: { getUserAgent: () => 'Mozilla Chrome/1 Electron/45 MacTube/1' } }
   const source = fs.readFileSync('src/main/poTokenGenerator.js', 'utf8').replace(/^import .*$/gm, '').replace('export function generatePoToken', 'function generatePoToken')
-  const ctx = vm.createContext({ session, BrowserWindow, formatPoFailure, readFile: async () => { if (failInit) { failInit = false; throw Error('read failure') }; return 'async function x(id,c,a,y,f){return minted(id,c.client.visitorData,f)};export{x as default};' }, join, __dirname: '/', process: { env: { NODE_ENV: 'test' } }, setTimeout, clearTimeout, URL, console: { warn: x => logs.push(x), error: x => logs.push(x) } })
+  const ctx = vm.createContext({ session, BrowserWindow, formatPoFailure, readFile: async () => { if (failInit) { failInit = false; throw Error('read failure') }; return 'async function x(id,c,a,y,f){return minted(id,c.client.visitorData,f)};export{x as default};' }, join, __dirname: '/', process: { env: { NODE_ENV: 'test' } }, setTimeout, clearTimeout, URL, AbortController, parseSmartProofHomepage, parseLooseJSON: JSON.parse, console: { warn: x => logs.push(x), error: x => logs.push(x) } })
   vm.runInContext(source, ctx)
   const request = (video, proxy) => ctx.generatePoToken(video, JSON.stringify({ client: { visitorData: 'watch-visitor' } }), '{}', '{}', proxy)
   await assert.rejects(request('video123456'), /initialization/)
@@ -113,7 +114,7 @@ const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
       session: { ...session, fromPartition: () => isolatedSession }, BrowserWindow, formatPoFailure,
       readFile: () => operation === 'init' ? stuck : Promise.resolve('async function x(){};export{x as default};'),
       join, __dirname: '/', process: { env: { NODE_ENV: 'test' } },
-      setTimeout: (fn, ms) => realTimer(fn, ms === 6000 ? 10 : ms), clearTimeout, URL,
+      setTimeout: (fn, ms) => realTimer(fn, ms === 6000 ? 10 : ms), clearTimeout, URL, AbortController, parseSmartProofHomepage, parseLooseJSON: JSON.parse,
       console: { warn() {}, error() {} }
     })
     vm.runInContext(source, isolated)

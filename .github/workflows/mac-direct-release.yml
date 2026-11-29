@@ -35,6 +35,11 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run lint
           for test in tests/*.cjs; do node "$test"; done
+      - name: Smoke-test isolated proof window on macOS
+        run: |
+          set -euo pipefail
+          pnpm exec webpack --config _scripts/electron-proof-smoke.config.cjs
+          pnpm exec electron .cache/electron-proof-smoke/main.cjs
       - name: Build Intel Mac
         run: |
           set -euo pipefail
@@ -75,13 +80,11 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 47 investigates a reported iOS audio segment HTTP 403 and subsequent Web proof-window timeout. Display-metrics emulation is now attempted after the hidden page loads and, if it fails or times out, the app continues attempting proof generation without it. A renderer proof timeout was extended to allow the existing real-origin and compatibility attempts to run, while the overall local load remains limited to 90 seconds. Actual YouTube proof acceptance is unverified.
+          Experimental Build 48 adds an anonymous Web proof attempt informed by SmartTube's MediaServiceCore: its homepage challenge and configuration come from the same response, and a visitor-bound token is minted before the video-bound token. The resulting video proof is paired with that homepage's Web client and visitor. If it fails, the older proof path is still available. It is not an Android SmartTube port, does not implement TV proof, and currently retains the existing watch-page preparation before this new attempt.
 
-          Repeated execution of the segment request filter no longer appends extra alr parameters when one is already present. Duplicated parameters were observed in a rejected request, but whether they caused the HTTP 403 is unknown. Player error logs now omit raw Shaka data, stack traces and details that may contain signed URLs or IP addresses; other application logs and network tools may still contain sensitive information.
+          A macOS Electron smoke test exercises the actual isolated proof window and its homepage/client pairing using synthetic input and a synthetic proof script. It does not contact YouTube or establish that real proof generation or playback works. Both Mac architectures are built and scanned, but the smoke test runs on the Intel runner only. The reported iOS audio HTTP 403 and the 0:59 freeze have not been proven fixed. Some errors may still contain private data outside the redacted player and proof diagnostics; do not share URLs, tokens or raw logs.
 
-          This build retains the SmartTube-inspired anonymous TV, visionOS, iOS and Android VR client selection followed by the existing Web/SABR fallback, not a port of SmartTube. Account-only videos may not work, and account watch reporting remains best-effort. Original audio is preferred only when reliably identified, and manual track selection remains available.
-
-          Offline tests cover a hanging display-metrics command, proof session isolation, retries and log redaction. Mac installers are built and scanned in CI, but neither the reported video nor live YouTube playback and proof acceptance have been tested on a Mac. The root cause of the original stream rejection and the earlier freeze is not established; this is not a confirmed fix.
+          The existing interface, account data and experimental multi-client source selection remain. Direct player requests are anonymous; account-only videos may not work and watch reporting is best-effort. Original audio is preferred only when identified by track metadata, with manual choice retained. This is an experiment, not a guarantee of YouTube proof acceptance or playback.
 
           The macOS Übersicht title file at /tmp/mactube_np.txt now has a fourth thumbnail URL field and is updated on in-page navigation. PLAYING means the window has a nonempty page title, not necessarily that media is playing. Page titles can be recorded outside Music. Opening the thumbnail URL contacts YouTube. The file is removed on window close or quit when possible.
 
@@ -95,7 +98,7 @@ jobs:
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-47 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-47)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-48 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-48)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -115,7 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-47 --pattern '*.zip' --dir assets
+          gh release download mac-build-48 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -143,4 +146,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-47 --draft=false
+        run: gh release edit mac-build-48 --draft=false

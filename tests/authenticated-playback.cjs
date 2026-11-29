@@ -25,7 +25,7 @@ async function testFreshChallenge() {
     buildURL: () => 'https://example.com/integrity', GOOG_API_KEY: 'test'
   })
   vm.runInContext(source, context)
-  const webContext = { client: { visitorData: 'fresh-visitor', clientVersion: '1' } }
+  let webContext = { client: { visitorData: 'fresh-visitor', clientVersion: '1' } }
   const attestation = { T: 'attestation', R: { bgChallenge: { interpreterUrl: { privateDoNotAccessOrElseTrustedResourceUrlWrappedValue: 'https://example.com/old' }, program: 'old' } } }
   assert.equal(await context.mint('video123456', webContext, attestation, {}, true), 'proof')
   assert.equal(requests.length, 3)
@@ -94,7 +94,7 @@ async function testRealWire() {
   assert.doesNotMatch(summarizeRequestFailure('ios', Error('request https://secret status code 403')), /https:/)
 }
 
-async function testSelection({ enableSabr = true, ios = null, vr = null, stage = 0, missingVisitor = false, emptyProof = false, webStatus = 'OK', invalidate = false, mismatch = false, unknown = false, timeoutAt = 0 } = {}) {
+async function testSelection({ enableSabr = true, ios = null, vr = null, stage = 0, missingVisitor = false, emptyProof = false, webStatus = 'OK', invalidate = false, mismatch = false, unknown = false, timeoutAt = 0, smartProof = false } = {}) {
   const source = fs.readFileSync('src/renderer/helpers/api/local.js', 'utf8')
   const extract = start => { const a = source.indexOf(start), b = source.indexOf('\n/**', a); assert.ok(a >= 0 && b > a); return source.slice(a, b).replace('export async function', 'async function') }
   const { observeWebPlayerRequest, summarizeCandidate, summarizeRequestFailure } = require('../src/renderer/helpers/player/playbackDiagnostics.cjs')
@@ -123,11 +123,12 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
     getYouTubeAccountInnertube: async () => account,
     getWatchHTMLWatchPage: async (_id, fetchFunc) => ({ session: { context: webContext, actions: { execute: async (path, body) => {
       assert.equal(path, '/player'); events.push('web'); assert.equal(body.client, 'WEB'); assert.equal(body.serviceIntegrityDimensions.poToken, 'proof-for-secret')
+      if (smartProof) { assert.equal(webContext.client.clientVersion, 'homepage-version'); assert.equal(webContext.client.clientName, 'WEB') }
       if (invalidate) vm.runInContext('accountSessionGeneration++', context)
       if (!unknown) await fetchFunc({ url: 'https://www.youtube.com/youtubei/v1/player' }, { headers: new Headers({ 'x-goog-visitor-id': mismatch ? 'other' : 'page-visitor' }), body: JSON.stringify({ context: { client: { clientName: 'WEB', visitorData: 'page-visitor' } }, serviceIntegrityDimensions: { poToken: 'proof-for-secret' } }) })
       return { data: webResponse }
     } } }, playerResponse: staleHtml, nextResponse: { metadata: 'next' }, initialAttestationData: {}, ytConfig: {}, playerId: 'player' }),
-    window: { ftElectron: { generatePoToken: async (_id, raw, _att, _config) => { events.push('mint'); assert.equal(JSON.parse(raw).client.visitorData, 'challenge-visitor'); return emptyProof ? { poToken: '', visitorData: 'page-visitor' } : { poToken: 'proof-for-secret', visitorData: 'page-visitor', source: 'youtube-page' } } } },
+    window: { ftElectron: { generatePoToken: async (_id, raw, _att, _config) => { events.push('mint'); assert.equal(JSON.parse(raw).client.visitorData, 'challenge-visitor'); return emptyProof ? { poToken: '', visitorData: 'page-visitor' } : smartProof ? { poToken: 'proof-for-secret', visitorData: 'page-visitor', source: 'smarttube-homepage', webClient: { clientName: 'WEB', clientVersion: 'homepage-version', visitorData: 'page-visitor' } } : { poToken: 'proof-for-secret', visitorData: 'page-visitor', source: 'youtube-page' } } } },
     selectDirectClient, isTrustedYouTubeManifest, observeWebPlayerRequest, summarizeCandidate, summarizeRequestFailure,
     withPlaybackTimeout: async (work) => { timedStep++; if (timedStep === timeoutAt) throw new Error('Playback request timed out.'); return work() },
     createIosVideoSession: async (visitor, token) => makeSession('ios', ios, visitor, token),
@@ -152,7 +153,7 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
   const result = await promise
   assert.equal(events[0], 'mint')
   const direct = value => value?.playabilityStatus?.status === 'OK' && value.streamingData?.adaptiveFormats?.length === 2
-  const selected = !enableSabr && stage < 1 && direct(ios) ? 'ios' : !enableSabr && stage < 2 && direct(vr) ? 'vr' : 'web'
+  const selected = !smartProof && !enableSabr && stage < 1 && direct(ios) ? 'ios' : !smartProof && !enableSabr && stage < 2 && direct(vr) ? 'vr' : 'web'
   assert.equal(result.info.player, selected === 'ios' ? ios : selected === 'vr' ? vr : webResponse)
   assert.equal(result.info.next.metadata, 'next')
   if (webStatus !== 'LOGIN_REQUIRED' || selected !== 'web') {
@@ -169,7 +170,7 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
   await testFreshChallenge(); await testRealWire()
   for (const timeoutAt of [1, 2, 3, 4, 5, 6]) await testSelection({ timeoutAt })
   const direct = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: 'video123456' }, streamingData: { adaptiveFormats: ['audio', 'video'].map(kind => ({ mimeType: `${kind}/mp4`, url: 'https://r1.googlevideo.com/videoplayback', initRange: {}, indexRange: {} })) } }
-  await testSelection(); await testSelection({ mismatch: true }); await testSelection({ unknown: true }); await testSelection({ invalidate: true }); await testSelection({ webStatus: 'LOGIN_REQUIRED' })
+  await testSelection(); await testSelection({ smartProof: true }); await testSelection({ smartProof: true, enableSabr: false, ios: direct, vr: direct }); await testSelection({ mismatch: true }); await testSelection({ unknown: true }); await testSelection({ invalidate: true }); await testSelection({ webStatus: 'LOGIN_REQUIRED' })
   await testSelection({ missingVisitor: true }); await testSelection({ emptyProof: true })
   await testSelection({ enableSabr: false, ios: direct, vr: direct })
   await testSelection({ enableSabr: false, ios: new Error('offline'), vr: direct })
