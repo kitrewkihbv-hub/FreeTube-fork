@@ -29,6 +29,19 @@ jobs:
           pnpm run lint
           for test in tests/*.cjs; do node "$test"; done
           pnpm run pack
+      - name: Probe alternate synthetic TV origin on macOS
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if pnpm exec electron _scripts/electron-tv-origin-probe.cjs > "$RUNNER_TEMP/tv-origin-probe.log" 2>&1; then
+            cat "$RUNNER_TEMP/tv-origin-probe.log"
+            echo "::notice::Synthetic alternate origin probe passed"
+          else
+            cat "$RUNNER_TEMP/tv-origin-probe.log"
+            detail=$(grep -E 'Origin probe (failed|timed out)' "$RUNNER_TEMP/tv-origin-probe.log" | tail -1 || true)
+            echo "::warning::${detail:-Origin probe failed without diagnostic}"
+            exit 1
+          fi
       - name: Smoke test isolated proof windows on macOS
         run: |
           set -euo pipefail

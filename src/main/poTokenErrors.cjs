@@ -4,11 +4,15 @@
 function formatPoFailure(stage, error) {
   const message = String(error?.message || '')
   let category = 'unexpected error'
-  if (/content security policy|unsafe-eval|refused to evaluate/i.test(message)) category = 'content security policy'
+  // loadURL errors can include the entire data URL, including the literal
+  // "Content-Security-Policy" in its markup. Classify Chromium's navigation
+  // code before looking for a CSP execution error in the remaining message.
+  if (/\bERR_ABORTED\b/i.test(message)) category = 'navigation aborted'
+  else if (/\bERR_BLOCKED_BY_CLIENT\b/i.test(message)) category = 'navigation blocked'
+  else if (/\bERR_FAILED\b/i.test(message)) category = 'navigation failed'
+  else if (/content security policy|unsafe-eval|refused to evaluate/i.test(message)) category = 'content security policy'
   else if (/timed out/i.test(message)) category = 'timeout'
   else if (/visitor unavailable/i.test(message)) category = 'visitor unavailable'
-  else if (/\bERR_ABORTED\b/i.test(message)) category = 'navigation aborted'
-  else if (/\bERR_BLOCKED_BY_CLIENT\b/i.test(message)) category = 'navigation blocked'
   else if (/\bERR_(?:INTERNET_DISCONNECTED|CONNECTION_FAILED|NAME_NOT_RESOLVED)\b/i.test(message)) category = 'network error'
   else if (/redirected/i.test(message)) category = 'unexpected redirect'
   else if (/empty proof token/i.test(message)) category = 'empty proof token'
