@@ -99,9 +99,9 @@ async function testWatchRecovery() {
   const fn = vm.runInNewContext(`({${source.slice(start, end)}})`, { console: { warn() {} }, showToast: text => toasts.push(text) }).onSabrReloadRequested
   let paused = true
   const view = { videoId: 'abcdefghijk', $route: { params: { id: 'abcdefghijk' } }, $refs: { player: { hasLoaded: true, isPaused: () => paused } }, getTimestamp: () => 59, reloadView: async (...args) => calls.push(args) }
-  await fn.call(view, 1); assert.equal(view.sabrRecoveryDeferred, true); assert.equal(view.sabrRecoveryDeferredStage, 1); assert.equal(calls.length, 0)
+  await fn.call(view, 1, '403'); assert.equal(view.sabrRecoveryDeferredReason, '403'); assert.equal(view.sabrRecoveryDeferred, true); assert.equal(view.sabrRecoveryDeferredStage, 1); assert.equal(calls.length, 0)
   paused = false
-  await fn.call(view, view.sabrRecoveryDeferredStage); await fn.call(view); await fn.call(view)
+  await fn.call(view, view.sabrRecoveryDeferredStage, view.sabrRecoveryDeferredReason); assert.equal(view.watchRecoveryReason, '403'); await fn.call(view); assert.equal(view.watchRecoveryReason, ''); await fn.call(view)
   assert.deepEqual(calls, [[1, 59], [0, 59]]); assert.equal(toasts.length, 1)
   assert.equal(view.sabrResumeVideoId, view.videoId)
   assert.match(source, /currentSeconds >= this\.sabrRecoveryPosition \+ 60/)
@@ -110,14 +110,14 @@ async function testWatchRecovery() {
   const errEnd = source.indexOf('    handleActiveFormatUnavailable:', errStart)
   const errorHandler = vm.runInNewContext(`({${source.slice(errStart, errEnd)}})`, { shaka: { util: { Error: { Code: { HTTP_ERROR: 1002, BAD_HTTP_STATUS: 1001, VIDEO_ERROR: 3016 } } } }, navigator: { onLine: true }, console: { warn() {} } }).handlePlayerError
   let triggered = 0
-  const host = { sabrData: {}, videoPlayerLoaded: true, isReloadingView: false, sabrRecoveryPending: false, videoId: 'new', sabrRecoveryVideoId: 'old', sabrRecoveryAttempts: 2, handleWatchProgressAutoSaveWhenProgressEnabled() {}, onSabrReloadRequested() { triggered++ } }
+  const host = { sabrData: {}, videoPlayerLoaded: true, isReloadingView: false, sabrRecoveryPending: false, videoId: 'new', sabrRecoveryVideoId: 'old', sabrRecoveryAttempts: 2, handleWatchProgressAutoSaveWhenProgressEnabled() {}, onSabrReloadRequested(stage, reason) { triggered++; assert.equal(reason, '403') } }
   errorHandler.call(host, { code: 1001, data: ['ignored', 403] })
   assert.equal(triggered, 1, 'new video can recover even when previous video exhausted its budget')
   host.sabrRecoveryVideoId = 'new'; host.sabrRecoveryAttempts = 2; host.streamingDataExpiryDate = new Date(Date.now() + 10000); host.videoGenreIsMusic = false
   errorHandler.call(host, { code: 1001, data: ['ignored', 403] })
   assert.equal(triggered, 1); assert.match(host.errorMessage, /403/, 'repeated 403 ends with the real error')
   let fallbackStage = null
-  const directHost = { ...host, sabrPlaybackEnabled: false, sabrData: null, selectedPlayer: 'ios', sabrRecoveryAttempts: 0, onSabrReloadRequested(stage) { fallbackStage = stage } }
+  const directHost = { ...host, sabrPlaybackEnabled: false, sabrData: null, selectedPlayer: 'ios', sabrRecoveryAttempts: 0, onSabrReloadRequested(stage, reason) { fallbackStage = stage; assert.equal(reason, '403') } }
   errorHandler.call(directHost, { code: 1001, data: ['ignored', 403] })
   assert.equal(fallbackStage, 1, 'iOS mid-playback 403 tries VR')
   directHost.selectedPlayer = 'android-vr'; fallbackStage = null

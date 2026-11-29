@@ -94,11 +94,12 @@ async function testRealWire() {
   assert.doesNotMatch(summarizeRequestFailure('ios', Error('request https://secret status code 403')), /https:/)
 }
 
-async function testSelection({ enableSabr = true, ios = null, vr = null, stage = 0, missingVisitor = false, emptyProof = false, webStatus = 'OK', invalidate = false, mismatch = false, unknown = false } = {}) {
+async function testSelection({ enableSabr = true, ios = null, vr = null, stage = 0, missingVisitor = false, emptyProof = false, webStatus = 'OK', invalidate = false, mismatch = false, unknown = false, timeoutAt = 0 } = {}) {
   const source = fs.readFileSync('src/renderer/helpers/api/local.js', 'utf8')
   const extract = start => { const a = source.indexOf(start), b = source.indexOf('\n/**', a); assert.ok(a >= 0 && b > a); return source.slice(a, b).replace('export async function', 'async function') }
   const { observeWebPlayerRequest, summarizeCandidate, summarizeRequestFailure } = require('../src/renderer/helpers/player/playbackDiagnostics.cjs')
-  const events = [], logs = [], trackerArgs = []
+  const events = [], logs = [], trackerArgs = [], progress = []
+  let timedStep = 0
   const tracking = { videostatsPlaybackUrl: { baseUrl: 'https://www.youtube.com/api/stats/playback' } }
   const webResponse = { playabilityStatus: { status: webStatus }, videoDetails: { videoId: 'video123456' }, streamingData: { formats: [] }, playbackTracking: tracking }
   const staleHtml = { ...webResponse, marker: 'stale HTML' }
@@ -128,6 +129,7 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
     } } }, playerResponse: staleHtml, nextResponse: { metadata: 'next' }, initialAttestationData: {}, ytConfig: {}, playerId: 'player' }),
     window: { ftElectron: { generatePoToken: async (_id, raw, _att, _config) => { events.push('mint'); assert.equal(JSON.parse(raw).client.visitorData, 'challenge-visitor'); return emptyProof ? { poToken: '', visitorData: 'page-visitor' } : { poToken: 'proof-for-secret', visitorData: 'page-visitor', source: 'youtube-page' } } } },
     selectDirectClient, isTrustedYouTubeManifest, observeWebPlayerRequest, summarizeCandidate, summarizeRequestFailure,
+    withPlaybackTimeout: async (work) => { timedStep++; if (timedStep === timeoutAt) throw new Error('Playback request timed out.'); return work() },
     createIosVideoSession: async (visitor, token) => makeSession('ios', ios, visitor, token),
     createAndroidVrVideoSession: async (visitor, token) => makeSession('vr', vr, visitor, token),
     Player: { create: async () => ({ signature_timestamp: 42, decipher: async url => url }) }, PlayerCache: class {}, UniversalCache: class {},
@@ -136,10 +138,15 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
     extractTotalAdTimeMilliseconds: () => 0, extractLocalContentDisclosures: () => null,
     createYouTubeWatchTracker: args => { trackerArgs.push(args); return { update() {} } },
     decipherFormats: async () => {}, decipherManifestUrl: async url => url,
-    console: { warn: (...args) => logs.push(args.join(' ')) }, Date, Response, fetch: async (_input, init) => { assert.equal(init.credentials, 'omit'); return new Response('{}') },
+    console: { warn: (...args) => logs.push(args.join(' ')) }, Date, Response, AbortController, fetch: async (_input, init) => { assert.equal(init.credentials, 'omit'); return new Response('{}') },
   })
   vm.runInContext([extract('function createPlayerRequestBody('), extract('function createWatchNextRequestBody('), extract('export async function getLocalVideoInfo(')].join('\n'), context)
-  const promise = context.getLocalVideoInfo('video123456', { playerFallbackStage: stage, enableSabr })
+  const promise = context.getLocalVideoInfo('video123456', { playerFallbackStage: stage, enableSabr, onProgress: key => progress.push(key) })
+  if (timeoutAt === 2) { await assert.rejects(promise, /timed out during page/); assert.deepEqual(progress, ['web', 'web-account', 'web-page']); return }
+  if (timeoutAt === 3) { await assert.rejects(promise, /timed out during script/); return }
+  if (timeoutAt === 4) { await assert.rejects(promise, /proof generation timed out/); return }
+  if (timeoutAt === 5) { await assert.rejects(promise, /timed out during response/); return }
+  if (timeoutAt === 6) { await assert.rejects(promise, /timed out during formats/); return }
   if (emptyProof || missingVisitor) { await assert.rejects(promise, emptyProof ? /proof token generation failed/ : /visitor ID/); assert.ok(!events.includes('web')); return }
   if (mismatch || unknown) { await assert.rejects(promise, /Unable to verify/); return }
   const result = await promise
@@ -150,7 +157,7 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
   assert.equal(result.info.next.metadata, 'next')
   if (webStatus !== 'LOGIN_REQUIRED' || selected !== 'web') {
     assert.equal(result.poToken, 'proof-for-secret')
-    assert.equal(trackerArgs.length, invalidate ? 0 : 1)
+    assert.equal(trackerArgs.length, invalidate || timeoutAt === 1 ? 0 : 1)
     if (trackerArgs.length) assert.equal(trackerArgs[0].session, account.session)
   }
   assert.ok(!logs.join(' ').includes('challenge-visitor')); assert.ok(!logs.join(' ').includes('page-visitor'))
@@ -160,6 +167,7 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
 
 ;(async () => {
   await testFreshChallenge(); await testRealWire()
+  for (const timeoutAt of [1, 2, 3, 4, 5, 6]) await testSelection({ timeoutAt })
   const direct = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: 'video123456' }, streamingData: { adaptiveFormats: ['audio', 'video'].map(kind => ({ mimeType: `${kind}/mp4`, url: 'https://r1.googlevideo.com/videoplayback', initRange: {}, indexRange: {} })) } }
   await testSelection(); await testSelection({ mismatch: true }); await testSelection({ unknown: true }); await testSelection({ invalidate: true }); await testSelection({ webStatus: 'LOGIN_REQUIRED' })
   await testSelection({ missingVisitor: true }); await testSelection({ emptyProof: true })

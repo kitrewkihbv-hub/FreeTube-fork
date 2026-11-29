@@ -115,6 +115,7 @@ export default defineComponent({
       isLoading: true,
       watchLoadGeneration: 0,
       watchLoadingMessage: '',
+      watchRecoveryReason: '',
       pendingRouteReload: false,
       firstLoad: true,
       useTheatreMode: false,
@@ -211,6 +212,7 @@ export default defineComponent({
       sabrRecoveryPending: false,
       sabrRecoveryDeferred: false,
       sabrRecoveryDeferredStage: 0,
+      sabrRecoveryDeferredReason: '',
       sabrPlaybackEnabled: true,
       sabrResumeVideoId: null,
     }
@@ -374,7 +376,7 @@ export default defineComponent({
     musicPlaying(playing) {
       this.syncLocalPlayerState()
       if (playing && this.sabrResumeVideoId === this.videoId) this.sabrResumeVideoId = null
-      if (playing && this.sabrRecoveryDeferred && this.$route.params.id === this.videoId) this.onSabrReloadRequested(this.sabrRecoveryDeferredStage)
+      if (playing && this.sabrRecoveryDeferred && this.$route.params.id === this.videoId) this.onSabrReloadRequested(this.sabrRecoveryDeferredStage, this.sabrRecoveryDeferredReason)
     },
     musicShuffle() { this.syncLocalPlayerState() },
     watchingPlaylist(value) {
@@ -385,6 +387,7 @@ export default defineComponent({
       if (this.$route.params.id !== this.videoId) {
         this.sabrRecoveryDeferred = false
         this.sabrResumeVideoId = null
+        this.watchRecoveryReason = ''
       }
       this.syncLocalPlayerState()
       if (this.isReloadingView) {
@@ -629,9 +632,20 @@ export default defineComponent({
           details: () => this.t('Video.Loading video details'),
           formats: () => this.t('Video.Loading formats'),
           web: () => this.t('Video.Loading web fallback'),
+          'web-account': () => this.t('Video.Loading account session'),
+          'web-page': () => this.t('Video.Loading web page'),
+          'web-script': () => this.t('Video.Loading web script'),
+          'web-proof': () => this.t('Video.Loading web proof'),
+          'web-response': () => this.t('Video.Loading web response'),
+          'web-alternative': () => this.t('Video.Loading alternative source'),
+          'web-details': () => this.t('Video.Loading video details'),
+          'web-formats': () => this.t('Video.Loading formats'),
           manifest: () => this.t('Video.Loading manifest'),
         }
-        if (Object.hasOwn(labels, stage) && isCurrent() && this.isLoading) this.watchLoadingMessage = labels[stage]()
+        if (Object.hasOwn(labels, stage) && isCurrent() && this.isLoading) {
+          const prefix = this.watchRecoveryReason === '403' ? `${this.t('Video.Recovering media rejection')} ` : ''
+          this.watchLoadingMessage = prefix + labels[stage]()
+        }
       }
       onProgress('player')
       try {
@@ -1807,7 +1821,7 @@ export default defineComponent({
                 (this.sabrRecoveryVideoId !== this.videoId || this.sabrRecoveryAttempts < 2)) {
               const stage = this.smartDirect ? this.smartNextStage : this.selectedPlayer === 'ios' ? 1 : this.selectedPlayer === 'android-vr' ? 2 : null
               if (stage !== null) {
-                this.onSabrReloadRequested(stage)
+                this.onSabrReloadRequested(stage, '403')
                 return
               }
             }
@@ -1817,7 +1831,7 @@ export default defineComponent({
             if (this.sabrData && this.videoPlayerLoaded && !this.isReloadingView &&
                 !this.sabrRecoveryPending && (this.sabrRecoveryVideoId !== this.videoId || this.sabrRecoveryAttempts < 2)) {
               console.warn('SABR: media request was rejected with HTTP 403.')
-              this.onSabrReloadRequested()
+              this.onSabrReloadRequested(0, '403')
               return
             }
 
@@ -1829,6 +1843,7 @@ export default defineComponent({
                 : !this.sabrPlaybackEnabled
                     ? (this.selectedPlayer === 'ios' ? 1 : 2)
                     : (this.selectedPlayer === 'authenticated-embedded' ? 1 : this.selectedPlayer === 'embedded' ? 2 : 3)
+              this.watchRecoveryReason = '403'
               this.selectedPlayer = 'web'
               this.reloadView(nextStage).catch(() => { this.errorMessage = '[BAD_HTTP_STATUS: 403] Playback request was rejected.' })
               return
@@ -2242,11 +2257,12 @@ export default defineComponent({
       this.sabrRecoveryAttempts = 0
       this.sabrRecoveryDeferred = false
       this.sabrResumeVideoId = null
+      this.watchRecoveryReason = ''
       await this.saveWatchProgressForReload()
       await this.reloadView()
     }, 1000),
 
-    async onSabrReloadRequested(playerFallbackStage = 0) {
+    async onSabrReloadRequested(playerFallbackStage = 0, reason = '') {
       if (this.isReloadingView || this.sabrRecoveryPending || this.$route.params.id !== this.videoId) return
       const player = this.$refs.player
       if (!player) return
@@ -2257,6 +2273,7 @@ export default defineComponent({
       if (player.hasLoaded && player.isPaused()) {
         this.sabrRecoveryDeferred = true
         this.sabrRecoveryDeferredStage = playerFallbackStage
+        this.sabrRecoveryDeferredReason = reason === '403' ? '403' : ''
         return
       }
       this.sabrRecoveryDeferred = false
@@ -2268,6 +2285,7 @@ export default defineComponent({
       const id = this.videoId
       const position = this.getTimestamp()
       this.sabrRecoveryAttempts++
+      this.watchRecoveryReason = reason === '403' ? '403' : ''
       this.sabrRecoveryPosition = position
       this.sabrResumeVideoId = player.isPaused() ? null : id
       this.sabrRecoveryPending = true

@@ -73,5 +73,43 @@ const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
   assert.equal(events.filter(e => e[0] === 'destroy').length, 4)
   assert.equal(events.filter(e => e[0] === 'proxy')[0][1].proxyRules, 'http://proxy:1234')
   assert.equal(events.filter(e => e[0] === 'proxy')[1][1].mode, 'system')
+  // A hung cleanup must not strand the queue or reuse a potentially dirty session.
+  await ctx.enqueueAsyncFunction(async () => {})
+  redirect = false
+  const realTimer = setTimeout
+  ctx.setTimeout = (fn, ms) => realTimer(fn, ms === 6000 ? 10 : ms)
+  mockSession.closeAllConnections = () => new Promise(() => {})
+  const first = await request('video567890')
+  assert.equal(first.source, 'youtube-page')
+  const before = events.filter(e => e[0] === 'mint').length
+  await assert.rejects(request('video678901'), /could not be safely reset/)
+  assert.equal(events.filter(e => e[0] === 'mint').length, before, 'do not reuse a session after cleanup timeout')
+  assert.match(logs.join('\n'), /stage=cleanup/)
+  // Timeout in initialization or proxy setup must not start cleanup while a
+  // session mutation might still be in flight, nor block subsequent callers.
+  for (const operation of ['init', 'proxy']) {
+    const calls = []
+    const stuck = new Promise(() => {})
+    const isolatedSession = {
+      ...mockSession,
+      setProxy: () => operation === 'proxy' ? stuck : Promise.resolve(),
+      closeAllConnections: async () => { calls.push('cleanup') },
+      clearData: async () => { calls.push('clear') }
+    }
+    const isolated = vm.createContext({
+      session: { ...session, fromPartition: () => isolatedSession }, BrowserWindow, formatPoFailure,
+      readFile: () => operation === 'init' ? stuck : Promise.resolve('async function x(){};export{x as default};'),
+      join, __dirname: '/', process: { env: { NODE_ENV: 'test' } },
+      setTimeout: (fn, ms) => realTimer(fn, ms === 6000 ? 10 : ms), clearTimeout, URL,
+      console: { warn() {}, error() {} }
+    })
+    vm.runInContext(source, isolated)
+    const run = () => isolated.generatePoToken('video123456', JSON.stringify({ client: { visitorData: 'visitor' } }), '{}', '{}')
+    const one = run(), two = run()
+    await assert.rejects(one, /could not be safely reset/)
+    await assert.rejects(two, /could not be safely reset/)
+    await isolated.enqueueAsyncFunction(async () => {})
+    assert.deepEqual(calls, [], `${operation}: no concurrent cleanup of unsafe session`)
+  }
   console.log('Hidden proof window, fallback, paired visitors, cleanup, error redaction and proxy tests passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })

@@ -3,6 +3,23 @@ import { formatPoFailure } from './poTokenErrors.cjs'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
 
+// A timed-out session mutation may still complete later. Fail closed instead
+// of reusing the shared proof session until the app is restarted.
+let proofSessionUnsafe = false
+function boundProofOperation(work, ms) {
+  let timer
+  return Promise.race([
+    Promise.resolve().then(work),
+    new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('Proof operation timed out')
+        error.code = 'PO_TIMEOUT'
+        reject(error)
+      }, ms)
+    })
+  ]).finally(() => clearTimeout(timer))
+}
+
 // #region queue
 
 /**
@@ -64,12 +81,15 @@ export function generatePoToken(videoId, context, initialAttestationData, ytConf
   // - https://github.com/electron/electron/pull/46131
   // - https://github.com/electron/electron/commit/bac2f46ba981cc1763c0485cec44813c1d07fa18
   const potokenPromise = enqueueAsyncFunction(async () => {
+    if (proofSessionUnsafe) throw new Error('The proof session could not be safely reset. Restart MacTube and retry.')
     if (!initialized) {
       try {
-        await sharedInit()
+        await boundProofOperation(sharedInit, 6000)
         initialized = true
       } catch (error) {
+        if (error?.code === 'PO_TIMEOUT') proofSessionUnsafe = true
         console.error(formatPoFailure('initialization', error))
+        if (proofSessionUnsafe) throw new Error('The proof session could not be safely reset. Restart MacTube and retry.', { cause: error })
         return Promise.reject(new Error('YouTube proof generation failed at initialization; see [PO-Token] diagnostics.'))
       }
     }
@@ -78,7 +98,17 @@ export function generatePoToken(videoId, context, initialAttestationData, ytConf
 
   // schedule the cleanup separately,
   // so that we can return the potoken without having to wait until the cleanup is done
-  enqueueAsyncFunction(cleanupSession).catch(error => console.warn(formatPoFailure('cleanup', error)))
+  enqueueAsyncFunction(async () => {
+    // An earlier timed-out session operation may still be running; touching
+    // that session concurrently could race with it. Restart is required.
+    if (proofSessionUnsafe) return
+    try {
+      await boundProofOperation(cleanupSession, 6000)
+    } catch (error) {
+      proofSessionUnsafe = true
+      throw error
+    }
+  }).catch(error => console.warn(formatPoFailure('cleanup', error)))
 
   return potokenPromise
 }
@@ -167,7 +197,12 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
   const originalVisitor = originalContext.client?.visitorData
   if (typeof originalVisitor !== 'string' || !originalVisitor) throw new Error('PO token visitor unavailable')
   try {
-    await theSession.setProxy(proxyUrl ? { proxyRules: proxyUrl } : { mode: 'system' })
+    try {
+      await boundProofOperation(() => theSession.setProxy(proxyUrl ? { proxyRules: proxyUrl } : { mode: 'system' }), 6000)
+    } catch (error) {
+      if (error?.code === 'PO_TIMEOUT') proofSessionUnsafe = true
+      throw error
+    }
     stage = 'window'
     window = new BrowserWindow({
       show: false,
@@ -196,7 +231,7 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
     })
     contents.setAudioMuted(true)
     contents.debugger.attach()
-    await contents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+    await boundProofOperation(() => contents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
       width: 1920,
       height: 1080,
       deviceScaleFactor: 1,
@@ -206,14 +241,14 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       positionX: 0,
       positionY: 0,
       screenOrientation: { type: 'landscapePrimary', angle: 0 }
-    })
+    }), 5000)
 
     const load = async (url, options) => {
       let timeout
       try {
         await Promise.race([
           contents.loadURL(url, options),
-          new Promise((resolve, reject) => { timeout = setTimeout(() => reject(new Error('Page load timed out')), 20000) })
+          new Promise((resolve, reject) => { timeout = setTimeout(() => reject(new Error('Page load timed out')), 8000) })
         ])
       } finally { clearTimeout(timeout) }
     }
@@ -228,7 +263,7 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       try {
         const result = await Promise.race([
           contents.executeJavaScript(wrapped),
-          new Promise((resolve, reject) => { timeout = setTimeout(() => reject(new Error('Proof generation timed out')), 30000) })
+          new Promise((resolve, reject) => { timeout = setTimeout(() => reject(new Error('Proof generation timed out')), 12000) })
         ])
         if (result?.__ftError) {
           const error = new Error(result.message)
@@ -251,7 +286,7 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       try {
         visitor = await Promise.race([
           contents.executeJavaScript("typeof ytcfg !== 'undefined' ? (ytcfg.get('VISITOR_DATA') || ytcfg.get('INNERTUBE_CONTEXT')?.client?.visitorData || null) : null"),
-          new Promise((resolve, reject) => { visitorTimeout = setTimeout(() => reject(new Error('Page visitor timed out')), 8000) })
+          new Promise((resolve, reject) => { visitorTimeout = setTimeout(() => reject(new Error('Page visitor timed out')), 4000) })
         ])
       } finally { clearTimeout(visitorTimeout) }
       if (typeof visitor !== 'string' || !visitor) throw new Error('Page visitor unavailable')
@@ -272,6 +307,7 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
     }
   } catch (error) {
     console.error(formatPoFailure(stage, error))
+    if (proofSessionUnsafe) throw new Error('The proof session could not be safely reset. Restart MacTube and retry.', { cause: error })
     // Do not send potentially sensitive errors over IPC or expose them in UI.
     return Promise.reject(new Error(`YouTube proof generation failed at ${stage}; see [PO-Token] diagnostics.`))
   } finally {

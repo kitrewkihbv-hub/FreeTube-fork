@@ -2084,11 +2084,13 @@ export async function getLocalSearchContinuation(continuationData) {
 /**
  * @param {string} url
  * @param {string} kind
+ * @param {AbortSignal | undefined} signal
  */
-async function getHTMLPage(url, kind) {
+async function getHTMLPage(url, kind, signal) {
   // This returns session/tracking cookies but they get removed in onHeadersReceived in the main process before they are saved by Electron
   const htmlResponse = await fetch(url,
     {
+      signal,
       headers: {
         // We need to be able to parse the localised strings in the /next response data (e.g. view counts and published dates)
         'Accept-Language': 'en-US',
@@ -2147,8 +2149,9 @@ async function getHTMLPage(url, kind) {
 /**
  * @param {string} videoId
  * @param {(input, init) => Promise<Response>} fetchFunc
+ * @param {AbortSignal | undefined} signal
  */
-async function getWatchHTMLWatchPage(videoId, fetchFunc) {
+async function getWatchHTMLWatchPage(videoId, fetchFunc, signal) {
   let htmlPage, ytConfig, initialAttestationData
 
   let playerResponse, nextResponse
@@ -2156,10 +2159,10 @@ async function getWatchHTMLWatchPage(videoId, fetchFunc) {
   let playerId
 
   if (sessionStorage.getItem('playerHtmlHomepageFallback') === '1') {
-    ({ ytConfig, initialAttestationData, playerId } = await getHTMLPage('https://www.youtube.com', 'home'))
+    ({ ytConfig, initialAttestationData, playerId } = await getHTMLPage('https://www.youtube.com', 'home', signal))
   } else {
     try {
-      ({ htmlPage, ytConfig, initialAttestationData, playerId } = await getHTMLPage(`https://www.youtube.com/watch?v=${videoId}&bpctr=9999999999&has_verified=1`, 'watch'))
+      ({ htmlPage, ytConfig, initialAttestationData, playerId } = await getHTMLPage(`https://www.youtube.com/watch?v=${videoId}&bpctr=9999999999&has_verified=1`, 'watch', signal))
 
       const playerResponseStr = htmlPage.match(/ytInitialPlayerResponse\s*=\s*(\{.+?\});/)?.[1]
 
@@ -2187,13 +2190,14 @@ async function getWatchHTMLWatchPage(videoId, fetchFunc) {
         console.warn('Could not find /next response in the HTML page')
       }
     } catch (watchError) {
+      if (signal?.aborted) throw watchError
       console.warn('Falling back to the YT home page for the rest of the session because of:', watchError)
 
       // Fall back to the home page for the rest of the session/until FreeTube is restarted
       // assuming that getting the watch page captcha once is a sign that it will continue happening
       sessionStorage.setItem('playerHtmlHomepageFallback', '1');
 
-      ({ ytConfig, initialAttestationData, playerId } = await getHTMLPage('https://www.youtube.com', 'home'))
+      ({ ytConfig, initialAttestationData, playerId } = await getHTMLPage('https://www.youtube.com', 'home', signal))
     }
   }
 
@@ -2439,6 +2443,20 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
     }
   }
   onProgress('web')
+  const webStep = async (stage, work, timeout) => {
+    onProgress(stage)
+    try {
+      return await withPlaybackTimeout(work, timeout)
+    } catch (error) {
+      if (error?.message === 'Playback request timed out.') {
+        const timeoutError = new Error(`Web playback timed out during ${stage.replace('web-', '').replaceAll('-', ' ')}.`, { cause: error })
+        timeoutError.code = 'WEB_STAGE_TIMEOUT'
+        timeoutError.stage = stage
+        throw timeoutError
+      }
+      throw error
+    }
+  }
   let responseTime
   let totalAdTimeMilliseconds = 0
   const challengeState = { visitor: undefined }
@@ -2474,21 +2492,25 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
   // the account is unavailable, or the authenticated request is rejected.
   let accountClient = null
   try {
-    accountClient = await getYouTubeAccountInnertube()
+    accountClient = await webStep('web-account', () => getYouTubeAccountInnertube(), 5000)
   } catch {
     console.warn('Could not initialize the YouTube account for playback; using anonymous playback.')
   }
   const playbackGeneration = accountSessionGeneration
-  const htmlExtracts = await getWatchHTMLWatchPage(id, fetchFunc)
+  const pageAbort = new AbortController()
+  let htmlExtracts
+  try {
+    htmlExtracts = await webStep('web-page', () => getWatchHTMLWatchPage(id, fetchFunc, pageAbort.signal), 12000)
+  } finally { pageAbort.abort() }
   responseTime = Date.now()
 
-  const player = await Player.create(
+  const player = await webStep('web-script', () => Player.create(
     process.env.IS_ELECTRON ? new PlayerCache() : new UniversalCache(false),
     (input, init) => fetch(input, init),
     undefined,
     // If we found the player ID in the HTML we can pass it in to save one request inside Player.create()
     htmlExtracts.playerId
-  )
+  ), 10000)
 
   // VideoInfo.toDash() deciphers adaptive URLs using its Actions session's
   // player. This per-watch session is constructed without one, so attach the
@@ -2505,12 +2527,12 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
 
   if (process.env.IS_ELECTRON) {
     try {
-      const proof = await window.ftElectron.generatePoToken(
+      const proof = await webStep('web-proof', () => window.ftElectron.generatePoToken(
         id,
         JSON.stringify(challengeContext),
         JSON.stringify(htmlExtracts.initialAttestationData),
         JSON.stringify(htmlExtracts.ytConfig)
-      )
+      ), 30000)
 
       if (typeof proof?.poToken !== 'string' || !proof.poToken.trim() ||
           typeof proof.visitorData !== 'string' || !proof.visitorData) {
@@ -2523,6 +2545,12 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       console.warn(`[PO-Token] proof source: ${proof.source === 'youtube-page' ? 'youtube-page' : 'compatibility'}`)
       player.po_token = contentPoToken
     } catch (error) {
+      if (error?.message?.includes('The proof session could not be safely reset. Restart MacTube and retry.')) {
+        throw new Error('YouTube proof session could not be safely reset. Restart MacTube and retry.', { cause: error })
+      }
+      if (error?.code === 'WEB_STAGE_TIMEOUT' && error.stage === 'web-proof') {
+        throw new Error('YouTube proof generation timed out. Please retry.', { cause: error })
+      }
       const failureStage = typeof error?.message === 'string' ? error.message.match(/failed at (youtube-page-load|youtube-page-visitor|youtube-page-challenge|compatibility-page-load|compatibility-challenge|initialization|proxy|window)/)?.[1] : undefined
       console.warn(`[SABR-Debug] poToken length: 0, visitorData match: unknown, player token match: unknown (token generation failed: ${failureStage || 'unknown'}); see main-process [PO-Token] diagnostics`)
       return Promise.reject(new Error(`YouTube proof token generation failed (${failureStage || 'unknown'}). Please retry.`))
@@ -2552,8 +2580,8 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       }
     }
     const attempts = []
-    if (playerFallbackStage < 1) attempts.push(() => attempt('ios'))
-    if (playerFallbackStage < 2) attempts.push(() => attempt('android-vr'))
+    if (playerFallbackStage < 1) attempts.push(() => webStep('web-alternative', () => attempt('ios'), 8000))
+    if (playerFallbackStage < 2) attempts.push(() => webStep('web-alternative', () => attempt('android-vr'), 8000))
     const direct = await selectDirectClient(attempts, id)
     if (direct) {
       playerResponse = direct.candidate
@@ -2573,10 +2601,11 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       throw new Error('Playback visitor changed after the challenge; retry the video.')
     }
     try {
-      playerResponse = await htmlExtracts.session.actions.execute('/player',
-        createPlayerRequestBody(id, player.signature_timestamp, contentPoToken, 'WEB'))
+      playerResponse = await webStep('web-response', () => htmlExtracts.session.actions.execute('/player',
+        createPlayerRequestBody(id, player.signature_timestamp, contentPoToken, 'WEB')), 10000)
       console.warn(summarizeCandidate('web', playerResponse, id, [challengeVisitor, contentPoToken]))
     } catch (error) {
+      if (error?.code === 'WEB_STAGE_TIMEOUT' && error.stage === 'web-response') throw error
       console.warn(summarizeRequestFailure('web', error))
       console.warn(`[SABR-Debug] poToken length: ${typeof contentPoToken === 'string' ? contentPoToken.length : 0}, visitorData match: ${webPlayerObservation ? webPlayerObservation.visitorMatch : 'unknown'}, player token match: ${webPlayerObservation ? webPlayerObservation.tokenMatch : 'unknown'} (local request check only)`)
       // Avoid including raw network errors, which can contain signed URLs.
@@ -2590,7 +2619,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
   }
   const nextResponse = htmlExtracts.nextResponse
     ? { data: htmlExtracts.nextResponse }
-    : await htmlExtracts.session.actions.execute('/next', createWatchNextRequestBody(id))
+    : await webStep('web-details', () => htmlExtracts.session.actions.execute('/next', createWatchNextRequestBody(id)), 10000)
 
   if (
     !enableSabr && selectedPlayer === 'web' && playerResponse?.data &&
@@ -2602,7 +2631,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
     const mwebRequestBody = createPlayerRequestBody(id, player.signature_timestamp, contentPoToken, 'MWEB')
 
     const fields = 'streamingData,playabilityStatus,adSlots'
-    const mwebPlayerResponse = await htmlExtracts.session.actions.execute(`/player?$fields=${fields}`, mwebRequestBody)
+    const mwebPlayerResponse = await webStep('web-alternative', () => htmlExtracts.session.actions.execute(`/player?$fields=${fields}`, mwebRequestBody), 10000)
 
     Object.assign(playerResponse.data, mwebPlayerResponse.data)
   }
@@ -2628,7 +2657,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
     (hasTrailer && trailerIsAgeRestricted))
   ) {
     try {
-      const webEmbeddedInnertube = await createInnertube({ clientType: ClientType.WEB_EMBEDDED })
+      const webEmbeddedInnertube = await webStep('web-alternative', () => createInnertube({ clientType: ClientType.WEB_EMBEDDED }), 8000)
       webEmbeddedInnertube.session.context.client.visitorData = context.client.visitorData
       webEmbeddedInnertube.session.context.client.clientScreen = 'EMBED'
       webEmbeddedInnertube.session.context.thirdParty = { embedUrl: `${Constants.URLS.YT_BASE}/` }
@@ -2638,7 +2667,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       // getBasicInfo needs the signature timestamp (sts) from inside the player
       webEmbeddedInnertube.session.player = player
 
-      const bypassedInfo = await webEmbeddedInnertube.getBasicInfo(videoId, { po_token: contentPoToken })
+      const bypassedInfo = await webStep('web-alternative', () => webEmbeddedInnertube.getBasicInfo(videoId, { po_token: contentPoToken }), 10000)
 
       if (bypassedInfo.playability_status.status === 'OK' && bypassedInfo.streaming_data) {
         // This separately fetched player may use different tracking metadata.
@@ -2697,29 +2726,31 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       if (info.streaming_data.dash_manifest_url && !isTrustedYouTubeManifest(info.streaming_data.dash_manifest_url)) info.streaming_data.dash_manifest_url = undefined
       if (info.streaming_data.hls_manifest_url && !isTrustedYouTubeManifest(info.streaming_data.hls_manifest_url)) info.streaming_data.hls_manifest_url = undefined
     }
-    await decipherFormats(info.streaming_data.formats, player)
+    await webStep('web-formats', async () => {
+      await decipherFormats(info.streaming_data.formats, player)
 
-    if (enableSabr && info.streaming_data.server_abr_streaming_url) {
-      info.streaming_data.server_abr_streaming_url = await player.decipher(info.streaming_data.server_abr_streaming_url)
-    }
+      if (enableSabr && info.streaming_data.server_abr_streaming_url) {
+        info.streaming_data.server_abr_streaming_url = await player.decipher(info.streaming_data.server_abr_streaming_url)
+      }
 
-    if (info.streaming_data.dash_manifest_url) {
-      info.streaming_data.dash_manifest_url = await decipherManifestUrl(
-        info.streaming_data.dash_manifest_url,
-        player,
-        contentPoToken,
-        true
-      )
-    }
+      if (info.streaming_data.dash_manifest_url) {
+        info.streaming_data.dash_manifest_url = await decipherManifestUrl(
+          info.streaming_data.dash_manifest_url,
+          player,
+          contentPoToken,
+          true
+        )
+      }
 
-    if (info.streaming_data.hls_manifest_url) {
-      info.streaming_data.hls_manifest_url = await decipherManifestUrl(
-        info.streaming_data.hls_manifest_url,
-        player,
-        contentPoToken,
-        false
-      )
-    }
+      if (info.streaming_data.hls_manifest_url) {
+        info.streaming_data.hls_manifest_url = await decipherManifestUrl(
+          info.streaming_data.hls_manifest_url,
+          player,
+          contentPoToken,
+          false
+        )
+      }
+    }, 10000)
   }
 
   if (info.captions?.caption_tracks) {
