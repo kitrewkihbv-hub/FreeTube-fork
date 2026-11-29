@@ -1813,7 +1813,11 @@ export default defineComponent({
 
             this.errorMessage = '[BAD_HTTP_STATUS: 429] Ratelimited'
             return
-          case 403:
+          case 403: {
+            // Only fixed client labels and a boolean: never log a media URL or token.
+            const sources = ['tv-session', 'visionos', 'ios', 'android-vr', 'web', 'authenticated-embedded', 'embedded']
+            const source = sources.includes(this.selectedPlayer) ? this.selectedPlayer : 'other'
+            console.warn(`[TV-Playback] media=403; source=${source}; loaded=${this.videoPlayerLoaded === true}`)
             this.handleWatchProgressAutoSaveWhenProgressEnabled()
 
             // In direct mode, try the next anonymous client after a media 403.
@@ -1861,6 +1865,7 @@ export default defineComponent({
               this.errorMessage = '[BAD_HTTP_STATUS: 403] Potential causes: IP block or streaming URL deciphering failed'
             }
             return
+          }
         }
       } else if (error.code === Code.VIDEO_ERROR) {
         if (this.activeFormat === 'legacy') {

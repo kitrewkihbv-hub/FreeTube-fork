@@ -46,6 +46,11 @@ jobs:
             grep -E '\[PO-Token\]|proof window smoke failed|Proof window smoke timed out' "$RUNNER_TEMP/proof-smoke.log" | tail -5 | while IFS= read -r line; do echo "::error::$line"; done || true
             exit 1
           fi
+      - name: Smoke-test TV solver iframe on macOS
+        run: |
+          set -euo pipefail
+          pnpm exec webpack --config _scripts/electron-tv-solver-smoke.config.cjs
+          pnpm exec electron .cache/electron-tv-solver-smoke/main.cjs
       - name: Build Intel Mac
         run: |
           set -euo pipefail
@@ -86,11 +91,11 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 49 adds an in-app TV direct-playback path adapted from SmartTube MediaServiceCore: the TV config key, visitor, living-room ID and session proof are paired with the TV player request and media URLs. A TV-specific JavaScript solver runs in a network-disabled sandbox, and TV direct streams use range GET requests. On a media 403 MacTube can refresh the TV session once before trying the existing bounded fallbacks, preserving the position. The existing UI and account features remain; this is not the Android SmartTube app or a complete SmartTube port.
+          Experimental Build 50 fixes a TV solver sandbox navigation bug and adds privacy-safe playback selection and HTTP 403 diagnostics. It retains the in-app TV direct-playback path adapted from SmartTube MediaServiceCore: the TV config key, visitor, living-room ID and session proof are paired with the TV player request and media URLs. A TV-specific JavaScript solver runs in a network-disabled sandbox, and TV direct streams use range GET requests. On a media 403 MacTube can refresh the TV session once before trying the existing bounded fallbacks, preserving the position. The existing UI and account features remain; this is not the Android SmartTube app or a complete SmartTube port.
 
           TV SABR-only, live and upcoming content still use the existing fallbacks. Direct player requests are anonymous; account-restricted videos may not work, and optional account watch reporting is best-effort. Original audio is preferred only where track metadata identifies it; manual choice remains. YouTube can reject the TV proof or change its player at any time.
 
-          Offline tests cover synthetic TV proof and URL challenges, request serialization, URL binding and recovery logic. The macOS Electron proof smoke uses synthetic responses and a synthetic script, not real YouTube. The reported recurring HTTP 403 and seeking behavior have not been verified fixed, and no live YouTube playback or real-account test was performed. Both Mac architectures are built and scanned; the proof smoke runs on the Intel runner only. Do not share signed stream URLs, tokens, visitor IDs, credentials or unfiltered logs.
+          Offline tests cover synthetic TV proof and URL challenges, request serialization, URL binding, redacted diagnostics and recovery logic. The macOS Electron proof and solver smoke tests use synthetic responses and a fabricated player, not real YouTube. The reported recurring HTTP 403 and seeking behavior have not been verified fixed, and no live YouTube playback or real-account test was performed. Both Mac architectures are built and scanned; the proof smoke runs on the Intel runner only. Do not share signed stream URLs, tokens, visitor IDs, credentials or unfiltered logs.
 
           The macOS Übersicht title file at /tmp/mactube_np.txt now has a fourth thumbnail URL field and is updated on in-page navigation. PLAYING means the window has a nonempty page title, not necessarily that media is playing. Page titles can be recorded outside Music. Opening the thumbnail URL contacts YouTube. The file is removed on window close or quit when possible.
 
@@ -104,7 +109,7 @@ jobs:
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-49 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-49)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-50 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-50)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -124,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-49 --pattern '*.zip' --dir assets
+          gh release download mac-build-50 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -152,4 +157,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-49 --draft=false
+        run: gh release edit mac-build-50 --draft=false

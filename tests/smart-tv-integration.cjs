@@ -31,7 +31,9 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
   }
   const dir = 'src/renderer/helpers/player/tv-solver/'
   const [meriyahSolver, astringSolver, ejsSolver] = ['meriyah-6.1.4.min.txt', 'astring-1.9.0.min.txt', 'yt.solver.core.txt'].map(name => fs.readFileSync(dir + name, 'utf8'))
+  const logs = []
   const context = vm.createContext({
+    console: { warn: message => logs.push(message) },
     window: { ftElectron: { generateTvPoToken: async () => proof } }, fetch, AbortController, setTimeout, clearTimeout,
     withPlaybackTimeout, tvPlayerScriptUrl, timestampFromPlayer, createTvPlayer, applyTvProofToContext, directStreamQuality, isGoogleVideoDirect,
     SMART_TV_VERSION, SMART_TV_USER_AGENT, TV_REFRESH_STAGE: 100, ClientType, Constants, createInnertube,
@@ -59,5 +61,9 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
   assert.equal(decoded.searchParams.get('n'), 'cba'); assert.equal(decoded.searchParams.get('pot'), proof.poToken)
   const refresh = await context.getSmartTvDirectInfo('abcdefghijk', true)
   assert.equal(refresh.smartNextStage, 1)
+  context.YT.VideoInfo = class { constructor() { this.primary_info = null } }
+  assert.equal(await context.getSmartTvDirectInfo('abcdefghijk', false), null)
+  assert.ok(logs.includes('[TV-Playback] stage=details; incomplete'))
+  assert.doesNotMatch(logs.join('\n'), /session-proof|tv-visitor|living-id/)
   console.log('TV request, proof identity, solver, media URL and refresh wiring tests passed (synthetic)')
 })().catch(error => { console.error(error); process.exitCode = 1 })

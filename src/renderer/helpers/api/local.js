@@ -2416,7 +2416,10 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
     web.session.player = player
     const next = await withPlaybackTimeout(() => web.session.actions.execute('/next', createWatchNextRequestBody(id)), 8000)
     const info = new YT.VideoInfo([candidate, next], web.session.actions, cpn)
-    if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) return null
+    if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) {
+      console.warn('[TV-Playback] stage=details; incomplete')
+      return null
+    }
     await withPlaybackTimeout(() => decipherFormats(info.streaming_data.formats, player), 8000)
     const accountGeneration = accountSessionGeneration
     let accountClient = null
@@ -2526,9 +2529,14 @@ async function getSmartTubeDirectInfo(id, start, onProgress = () => {}) {
 export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true, smartPlayback = false, onProgress = () => {} } = {}) {
   if (smartPlayback && process.env.IS_ELECTRON) {
     if (playerFallbackStage === 0 || playerFallbackStage === TV_REFRESH_STAGE) {
+      console.warn(playerFallbackStage === 0 ? '[TV-Playback] attempt=initial' : '[TV-Playback] attempt=refresh')
       try {
         const tv = await getSmartTvDirectInfo(id, playerFallbackStage === TV_REFRESH_STAGE, onProgress)
-        if (tv) return tv
+        if (tv) {
+          console.warn('[TV-Playback] source=tv-session; selected')
+          return tv
+        }
+        console.warn('[TV-Playback] source=tv-session; not-selected')
       } catch {
         console.warn('TV session playback was unavailable; trying the existing fallbacks.')
       }
@@ -2538,11 +2546,20 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       // for the new TV pipeline when its proof or TV solver has failed.
       const fallbackStage = playerFallbackStage === 0 || playerFallbackStage === TV_REFRESH_STAGE ? 1 : playerFallbackStage
       const direct = await getSmartTubeDirectInfo(id, fallbackStage, onProgress)
-      if (direct) return direct
+      if (direct) {
+        const source = ['visionos', 'ios', 'android-vr'].includes(direct.selectedPlayer) ? direct.selectedPlayer : 'other'
+        console.warn(`[TV-Playback] source=${source}; selected`)
+        return direct
+      }
+      console.warn('[TV-Playback] source=direct-fallback; not-selected')
     } catch {
+      console.warn('[TV-Playback] source=direct-fallback; unavailable')
       console.warn('Direct playback selection was unavailable; trying the existing Web player.')
     }
+  } else {
+    console.warn('[TV-Playback] source=direct; disabled')
   }
+  console.warn('[TV-Playback] source=web; fallback')
   onProgress('web')
   const webStep = async (stage, work, timeout) => {
     onProgress(stage)
