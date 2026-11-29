@@ -65,12 +65,12 @@ app.whenReady().then(async () => {
     } else throw Error('unexpected synthetic request')
     return { ok: true, text: async () => text }
   }
-  const result = await generatePoToken('abcdefghijk', JSON.stringify({ client: { visitorData: 'old-visitor' } }), '{}', '{}')
-  if (result.source !== 'smarttube-homepage' || result.poToken !== 'smoke-proof' || result.visitorData !== 'smoke-visitor' || result.webClient.clientVersion !== 'smoke-version') throw Error('proof binding mismatch')
-  console.log('Proof smoke checkpoint: web complete')
   const tvResult = await generateTvPoToken()
   if (tvResult.kind !== 'tv-session' || tvResult.poToken !== 'tv-proof' || tvResult.visitorData !== 'tv-visitor' || tvResult.livingRoomId !== 'living=') throw Error('TV proof binding mismatch')
   console.log('Proof smoke checkpoint: tv primary complete')
+  const result = await generatePoToken('abcdefghijk', JSON.stringify({ client: { visitorData: 'old-visitor' } }), '{}', '{}')
+  if (result.source !== 'smarttube-homepage' || result.poToken !== 'smoke-proof' || result.visitorData !== 'smoke-visitor' || result.webClient.clientVersion !== 'smoke-version') throw Error('proof binding mismatch')
+  console.log('Proof smoke checkpoint: web complete')
   invalidPrimary = true
   const retryResult = await generateTvPoToken()
   if (!usedAlternate || retryResult.poToken !== 'tv-proof' || retryResult.visitorData !== 'tv-visitor' || retryResult.livingRoomId !== 'living=') throw Error('TV integrity fallback mismatch')
