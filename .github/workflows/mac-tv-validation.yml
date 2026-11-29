@@ -29,6 +29,8 @@ jobs:
           pnpm run lint
           for test in tests/*.cjs; do node "$test"; done
           pnpm run pack
+      - name: Test opt-in playback diagnostics on macOS
+        run: pnpm exec electron _scripts/electron-playback-diagnostics-smoke.cjs
       - name: Probe alternate synthetic TV origin on macOS
         continue-on-error: true
         run: |
