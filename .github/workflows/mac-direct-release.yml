@@ -75,13 +75,13 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 46 adds more specific Web fallback progress labels and bounds the account, watch page, player script, proof, player response, metadata and format stages. The overall local request still has a 90-second limit, and an Invidious fallback can take additional time. A timed-out or failed proof-session reset blocks reuse of that isolated session until the app is restarted. If recovery was triggered by a confirmed media HTTP 403, the loader reports that status without exposing signed URLs or tokens.
+          Experimental Build 47 investigates a reported iOS audio segment HTTP 403 and subsequent Web proof-window timeout. Display-metrics emulation is now attempted after the hidden page loads and, if it fails or times out, the app continues attempting proof generation without it. A renderer proof timeout was extended to allow the existing real-origin and compatibility attempts to run, while the overall local load remains limited to 90 seconds. Actual YouTube proof acceptance is unverified.
 
-          Build 45 addressed a missing-format loading path and bounded Invidious fallback, but a user subsequently reported a reload after seeking to 50 seconds and roughly a minute in Web fallback. The specific playback failure and blocked fallback stage are still unknown. Shorter limits may fail on slow connections; most timed-out operations are not cancellable, although watch-page fetching is aborted. No fix for the seek interruption is claimed.
+          Repeated execution of the segment request filter no longer appends extra alr parameters when one is already present. Duplicated parameters were observed in a rejected request, but whether they caused the HTTP 403 is unknown. Player error logs now omit raw Shaka data, stack traces and details that may contain signed URLs or IP addresses; other application logs and network tools may still contain sensitive information.
 
-          Build 46 retains the experimental Build 44 playback selection inside MacTube: it tries anonymous TV, visionOS, iOS and Android VR clients for direct playback, then the previous Web/SABR path when needed. This is inspired by SmartTube's multi-client approach, not a port of SmartTube or its TV proof system. The existing account and interface remain; direct player requests do not use account credentials, so account-only videos may not work. Optional account watch reporting remains best-effort.
+          This build retains the SmartTube-inspired anonymous TV, visionOS, iOS and Android VR client selection followed by the existing Web/SABR fallback, not a port of SmartTube. Account-only videos may not work, and account watch reporting remains best-effort. Original audio is preferred only when reliably identified, and manual track selection remains available.
 
-          The cause of a video playing for a few seconds before reloading is not established, and this build does not claim to fix the initial media failure or the earlier 0:59 freeze. Original audio is preferred only when track metadata identifies it. Offline tests exercised fallback timeouts, isolated-session cleanup, no-formats handling and navigation races; real Mac playback, the reported video and Google account behavior were not tested live.
+          Offline tests cover a hanging display-metrics command, proof session isolation, retries and log redaction. Mac installers are built and scanned in CI, but neither the reported video nor live YouTube playback and proof acceptance have been tested on a Mac. The root cause of the original stream rejection and the earlier freeze is not established; this is not a confirmed fix.
 
           The macOS Übersicht title file at /tmp/mactube_np.txt now has a fourth thumbnail URL field and is updated on in-page navigation. PLAYING means the window has a nonempty page title, not necessarily that media is playing. Page titles can be recorded outside Music. Opening the thumbnail URL contacts YouTube. The file is removed on window close or quit when possible.
 
@@ -95,7 +95,7 @@ jobs:
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-46 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-46)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-47 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-47)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-46 --pattern '*.zip' --dir assets
+          gh release download mac-build-47 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -143,4 +143,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-46 --draft=false
+        run: gh release edit mac-build-47 --draft=false

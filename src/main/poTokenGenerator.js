@@ -208,6 +208,7 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       show: false,
       width: 1920,
       height: 1080,
+      useContentSize: true,
       webPreferences: {
         webSecurity: true,
         nodeIntegration: false,
@@ -230,18 +231,31 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       } catch { event.preventDefault() }
     })
     contents.setAudioMuted(true)
-    contents.debugger.attach()
-    await boundProofOperation(() => contents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
-      width: 1920,
-      height: 1080,
-      deviceScaleFactor: 1,
-      mobile: false,
-      screenWidth: 1920,
-      screenHeight: 1080,
-      positionX: 0,
-      positionY: 0,
-      screenOrientation: { type: 'landscapePrimary', angle: 0 }
-    }), 5000)
+    // The debugger command can hang before the offscreen renderer has loaded.
+    // Try the viewport override only after navigation; it is optional, so a
+    // failure must not prevent the challenge from being attempted.
+    let metricsAttempted = false
+    const applyMetrics = async () => {
+      if (metricsAttempted) return
+      metricsAttempted = true
+      try {
+        contents.debugger.attach()
+        await boundProofOperation(() => contents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', {
+          width: 1920,
+          height: 1080,
+          deviceScaleFactor: 1,
+          mobile: false,
+          screenWidth: 1920,
+          screenHeight: 1080,
+          positionX: 0,
+          positionY: 0,
+          screenOrientation: { type: 'landscapePrimary', angle: 0 }
+        }), 5000)
+      } catch (error) {
+        console.warn(formatPoFailure('window-metrics', error))
+        try { if (contents.debugger.isAttached()) contents.debugger.detach() } catch { /* Window teardown will detach it. */ }
+      }
+    }
 
     const load = async (url, options) => {
       let timeout
@@ -280,6 +294,7 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       stage = 'youtube-page-load'
       await load('https://www.youtube.com/')
       if (new URL(contents.getURL()).origin !== 'https://www.youtube.com') throw new Error('Page redirected to a different origin')
+      await applyMetrics()
       stage = 'youtube-page-visitor'
       let visitorTimeout
       let visitor
@@ -301,6 +316,7 @@ async function internalGeneratePotoken(videoId, context, initialAttestationData,
       await load('data:text/html,<!DOCTYPE html><html lang="en"><head><title></title></head><body></body></html>', {
         baseURLForDataURL: 'https://www.youtube.com/'
       })
+      await applyMetrics()
       stage = 'compatibility-challenge'
       const poToken = await mint(originalVisitor, false)
       return { poToken, visitorData: originalVisitor, source: 'compatibility' }

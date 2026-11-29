@@ -2532,7 +2532,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
         JSON.stringify(challengeContext),
         JSON.stringify(htmlExtracts.initialAttestationData),
         JSON.stringify(htmlExtracts.ytConfig)
-      ), 30000)
+      ), 70000)
 
       if (typeof proof?.poToken !== 'string' || !proof.poToken.trim() ||
           typeof proof.visitorData !== 'string' || !proof.visitorData) {

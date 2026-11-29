@@ -7,7 +7,7 @@ const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
 
 ;(async () => {
   const events = [], logs = []
-  let pageFailure = false, compatFailure = false, redirect = false, failInit = true
+  let pageFailure = false, compatFailure = false, redirect = false, failInit = true, metricsHang = false
   const mockSession = {
     setPermissionCheckHandler(fn) { assert.equal(fn(), false) },
     setPermissionRequestHandler() {}, setUserAgent(ua) { assert.doesNotMatch(ua, /Electron|MacTube/) },
@@ -18,13 +18,13 @@ const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
   }
   class BrowserWindow {
     constructor(options) {
-      assert.equal(options.show, false); assert.equal(options.webPreferences.session, mockSession)
+      assert.equal(options.show, false); assert.equal(options.useContentSize, true); assert.equal(options.webPreferences.session, mockSession)
       assert.equal(options.webPreferences.webSecurity, true); assert.equal(options.webPreferences.nodeIntegration, false)
       assert.equal(options.webPreferences.sandbox, true); assert.equal(options.webPreferences.contextIsolation, true)
       assert.equal(options.webPreferences.offscreen, true)
       let url
       this.webContents = {
-        debugger: { attach() {}, async sendCommand() {} },
+        debugger: { attach() { events.push(['attach']) }, isAttached() { return true }, detach() { events.push(['detach']) }, async sendCommand() { events.push(['metrics']); if (metricsHang) return new Promise(() => {}) } },
         setWindowOpenHandler(fn) { assert.equal(fn().action, 'deny') },
         on(event, fn) { if (event === 'will-navigate') { let prevented = false; fn({ preventDefault: () => { prevented = true } }); assert.equal(prevented, true) } if (event === 'will-redirect') { let prevented = false; const ev = { preventDefault: () => { prevented = true } }; fn(ev, 'https://www.youtube.com/ok'); assert.equal(prevented, false); fn(ev, 'https://evil.example/'); assert.equal(prevented, true) } },
         setAudioMuted() {},
@@ -73,10 +73,23 @@ const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
   assert.equal(events.filter(e => e[0] === 'destroy').length, 4)
   assert.equal(events.filter(e => e[0] === 'proxy')[0][1].proxyRules, 'http://proxy:1234')
   assert.equal(events.filter(e => e[0] === 'proxy')[1][1].mode, 'system')
+  // Reproduce the reported timeout: viewport emulation hangs, but proof
+  // generation proceeds after the command is bounded and detached.
+  redirect = false
+  metricsHang = true
+  const realTimer = setTimeout
+  ctx.setTimeout = (fn, ms) => realTimer(fn, ms === 5000 ? 10 : ms)
+  const eventStart = events.length
+  result = await request('video567890')
+  assert.equal(result.source, 'youtube-page')
+  const names = events.slice(eventStart).map(e => e[0])
+  assert.ok(names.indexOf('load') < names.indexOf('attach'), 'load before debugger setup')
+  assert.ok(names.indexOf('detach') < names.indexOf('mint'), 'detach hung debugger before minting')
+  assert.match(logs.join('\n'), /stage=window-metrics; category=timeout/)
+  metricsHang = false
   // A hung cleanup must not strand the queue or reuse a potentially dirty session.
   await ctx.enqueueAsyncFunction(async () => {})
   redirect = false
-  const realTimer = setTimeout
   ctx.setTimeout = (fn, ms) => realTimer(fn, ms === 6000 ? 10 : ms)
   mockSession.closeAllConnections = () => new Promise(() => {})
   const first = await request('video567890')

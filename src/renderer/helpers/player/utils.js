@@ -48,33 +48,13 @@ export function logShakaError(error, context, videoId, details) {
   /** @type {keyof Code} */
   const codeText = Object.keys(Code).find((/** @type {keyof Code} */ key) => Code[key] === error.code)
 
-  const message =
-    `Player Error (category and code explainations here: https://shaka-project.github.io/shaka-player/docs/api/shaka.util.Error.html#value%3A${error.code})\n` +
-    `Video ID: "${videoId}"\n` +
-    `FreeTube player context: "${context}"\n\n` +
-    `Severity: ${severityText} (${error.severity})\n` +
-    `Category: ${categoryText} (${error.category})\n` +
-    `Code: ${codeText} (${error.code})\n` +
-    `Stack trace:\n${error.stack}`
-
-  /** @type {*[]} */
-  const args = [message]
-
-  if (error.data && error.data.length > 0) {
-    args.push(
-      '\n\nshaka-player Data:',
-      JSON.stringify(error.data)
-    )
-  }
-
-  if (details) {
-    args.push(
-      '\n\nFreeTube data:',
-      typeof details === 'object' ? JSON.stringify(details) : details
-    )
-  }
-
-  console.error(...args)
+  // Shaka error data and stacks can contain signed streaming URLs, IP
+  // addresses, response headers, or credentials. Keep only fixed categories
+  // and an HTTP status number; never serialize the original data or details.
+  const status = error.code === Code.BAD_HTTP_STATUS && Number.isInteger(error.data?.[1]) && error.data[1] >= 100 && error.data[1] <= 599
+    ? `; HTTP ${error.data[1]}`
+    : ''
+  console.error(`Player error: severity=${severityText} (${error.severity}); category=${categoryText} (${error.category}); code=${codeText} (${error.code})${status}`)
 }
 
 /**
@@ -681,7 +661,8 @@ export function requestFilter(type, request, _context) {
         delete request.headers.Range
       }
 
-      request.uris[0] += '&alr=yes'
+      // Shaka may run the filter again for a retry; do not add duplicates.
+      if (!url.searchParams.has('alr')) request.uris[0] += '&alr=yes'
     }
   }
 }

@@ -2655,8 +2655,7 @@ function handleError(error, context, details) {
     console.warn(
       'Recoverable network error retrying...\n' +
       `Category: ${categoryText} (${error.category})\n` +
-      `Code: ${codeText} (${error.code})\n` +
-      'Data', error.data
+      `Code: ${codeText} (${error.code})`
     )
     return
   }
