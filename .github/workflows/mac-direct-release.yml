@@ -39,7 +39,13 @@ jobs:
         run: |
           set -euo pipefail
           pnpm exec webpack --config _scripts/electron-proof-smoke.config.cjs
-          pnpm exec electron .cache/electron-proof-smoke/main.cjs
+          if pnpm exec electron .cache/electron-proof-smoke/main.cjs > "$RUNNER_TEMP/proof-smoke.log" 2>&1; then
+            cat "$RUNNER_TEMP/proof-smoke.log"
+          else
+            cat "$RUNNER_TEMP/proof-smoke.log"
+            grep -E '\[PO-Token\]|proof window smoke failed|Proof window smoke timed out' "$RUNNER_TEMP/proof-smoke.log" | tail -5 | while IFS= read -r line; do echo "::error::$line"; done || true
+            exit 1
+          fi
       - name: Build Intel Mac
         run: |
           set -euo pipefail
