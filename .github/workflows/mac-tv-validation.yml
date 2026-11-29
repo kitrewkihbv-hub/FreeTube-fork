@@ -32,4 +32,10 @@ jobs:
         run: |
           set -euo pipefail
           pnpm exec webpack --config _scripts/electron-proof-smoke.config.cjs
-          pnpm exec electron .cache/electron-proof-smoke/main.cjs
+          if pnpm exec electron .cache/electron-proof-smoke/main.cjs > "$RUNNER_TEMP/tv-smoke.log" 2>&1; then
+            cat "$RUNNER_TEMP/tv-smoke.log"
+          else
+            cat "$RUNNER_TEMP/tv-smoke.log"
+            while IFS= read -r line; do echo "::error::$line"; done < "$RUNNER_TEMP/tv-smoke.log"
+            exit 1
+          fi
