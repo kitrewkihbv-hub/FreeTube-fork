@@ -29,12 +29,15 @@ async function testTvMint() {
   const source = fs.readFileSync('src/botGuardScript.js', 'utf8').replace(/^import .*$/gm, '').replace('export default async function (', 'async function run(')
   const minted = []
   const challenge = { bgChallenge: { program: 'program', globalName: 'guard' } }
-  const ctx = vm.createContext({ window: {}, URL, BotGuardClient: { create: async opts => { assert.equal(opts.program, 'program'); return { snapshot: async ({ webPoSignalOutput }) => { webPoSignalOutput.push('signal'); return 'snapshot' } } } }, WebPoMinter: { create: async (value, signal) => { assert.equal(value.integrityToken, 'integrity'); assert.equal(signal[0], 'signal'); return { mintAsWebsafeString: async value => { minted.push(value); return 'session-proof' } } } }, fetch: () => { throw Error('renderer must not fetch') } })
+  const ctx = vm.createContext({ window: {}, URL, BotGuardClient: { create: async opts => { assert.equal(opts.program, 'program'); return { snapshot: async ({ webPoSignalOutput }) => { webPoSignalOutput.push(() => {}); return 'snapshot' } } } }, WebPoMinter: { create: async (value, signal) => { assert.equal(value.integrityToken, 'integrity'); assert.equal(typeof signal[0], 'function'); return { mintAsWebsafeString: async value => { minted.push(value); return 'session-proof' } } } }, fetch: () => { throw Error('renderer must not fetch') } })
   vm.runInContext(source, ctx)
   const snapshot = await ctx.run('', {}, {}, {}, false, false, { kind: 'tv-session', phase: 'snapshot', challenge, interpreter: 'window.loaded=true' })
   assert.equal(snapshot, 'snapshot')
   const token = await ctx.run('video-must-not-be-used', {}, {}, {}, false, false, { kind: 'tv-session', phase: 'mint', integrityToken: 'integrity', livingRoomId: 'living-id=' })
   assert.equal(token, 'session-proof'); assert.deepEqual(minted, ['living-id='])
+  ctx.BotGuardClient.create = async () => ({ snapshot: async () => 'snapshot-without-signal' })
+  await assert.rejects(ctx.run('', {}, {}, {}, false, false, { kind: 'tv-session', phase: 'snapshot', challenge, interpreter: 'window.loaded=true' }), /snapshot/)
+  assert.equal(ctx.window.__ftTvProofSignal, undefined)
   await assert.rejects(ctx.run('', {}, {}, {}, false, false, { kind: 'tv-session', phase: 'mint', integrityToken: 'integrity', livingRoomId: 'living-id=' }), /Invalid TV/)
   await assert.rejects(ctx.run('', {}, {}, {}, false, false, null), /Invalid TV/)
 }

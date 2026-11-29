@@ -24,6 +24,7 @@ export default async function (videoId, context, initialAttestationData, ytConfi
     if (tvSession !== undefined) {
       if (!tvSession || tvSession.kind !== 'tv-session') throw new Error('Invalid TV proof configuration')
       if (tvSession.phase === 'snapshot') {
+        window.__ftTvProofSignal = undefined
         const bg = tvSession.challenge?.bgChallenge
         if (!bg || typeof bg.program !== 'string' || typeof bg.globalName !== 'string' ||
           typeof tvSession.interpreter !== 'string' || !tvSession.interpreter) throw new Error('Invalid TV challenge')
@@ -36,7 +37,7 @@ export default async function (videoId, context, initialAttestationData, ytConfi
         const signal = []
         poStage = 'botguard-snapshot'
         const snapshot = await guard.snapshot({ webPoSignalOutput: signal }, 10_000)
-        if (typeof snapshot !== 'string' || !snapshot) throw new Error('Invalid TV challenge snapshot')
+        if (typeof snapshot !== 'string' || !snapshot || typeof signal[0] !== 'function') throw new Error('Invalid TV challenge snapshot')
         window.__ftTvProofSignal = signal
         return snapshot
       }

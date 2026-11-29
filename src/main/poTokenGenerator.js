@@ -254,7 +254,7 @@ async function internalGenerateTvPoToken(proxyUrl) {
     stage = 'tv-attestation'
     const challenge = JSON.parse(await getText('https://www.youtube.com/youtubei/v1/att/get?prettyPrint=false', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': TV_PROOF_USER_AGENT },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': TV_PROOF_USER_AGENT, 'x-goog-api-key': GOOG_API_KEY, 'x-user-agent': 'grpc-web-javascript/0.1' },
       body: JSON.stringify({ context: { client: { clientName: 'TVHTML5', clientVersion: SMART_TV_VERSION } }, engagementType: 'ENGAGEMENT_TYPE_UNBOUND' })
     }))
     const rawUrl = challenge?.bgChallenge?.interpreterUrl?.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue

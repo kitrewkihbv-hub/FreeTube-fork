@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { createTvPlayerDiscovery } = require('../src/main/tvPlayerDiscovery.cjs')
-const { SMART_TV_DOWNGRADED_USER_AGENT } = require('../src/main/smartTvIdentity.cjs')
+const { SMART_TV_USER_AGENT } = require('../src/main/smartTvIdentity.cjs')
 const calls = []
 let content = JSON.stringify({ player_url: '/s/player/id/tv-player-ias.vflset/tv-player-ias.js' })
 let concurrent = 0, maxConcurrent = 0
@@ -26,7 +26,7 @@ const session = {
   for (const { url, init } of calls.filter(call => call.url)) {
     assert.equal(url, 'https://www.youtube.com/tv')
     assert.equal(init.credentials, 'omit'); assert.equal(init.redirect, 'error')
-    assert.equal(init.headers['User-Agent'], SMART_TV_DOWNGRADED_USER_AGENT)
+    assert.equal(init.headers['User-Agent'], SMART_TV_USER_AGENT)
     assert.equal(init.headers.Cookie, undefined); assert.equal(init.headers.Authorization, undefined)
   }
   content = JSON.stringify({ player_url: 'https://attacker.invalid/s/player/id/tv-player-ias.vflset/tv-player-ias.js?secret' })

@@ -2,7 +2,7 @@
 // both the account session and the proof window, so proof failure cannot block
 // discovery. It is reused rather than creating unbounded Electron sessions.
 const { downgradedTvPlayerUrl } = require('../renderer/helpers/player/downgradedTvPlayer.cjs')
-const { SMART_TV_DOWNGRADED_USER_AGENT } = require('./smartTvIdentity.cjs')
+const { SMART_TV_USER_AGENT } = require('./smartTvIdentity.cjs')
 
 function createTvPlayerDiscovery(getSession, { proxyTimeoutMs = 6000, requestTimeoutMs = 10000 } = {}) {
   let queue = Promise.resolve()
@@ -23,7 +23,9 @@ function createTvPlayerDiscovery(getSession, { proxyTimeoutMs = 6000, requestTim
       const request = async () => {
         const response = await isolated.fetch('https://www.youtube.com/tv', {
           credentials: 'omit', redirect: 'error', signal: abort.signal,
-          headers: { 'User-Agent': SMART_TV_DOWNGRADED_USER_AGENT, 'Accept-Language': 'en-US' }
+          // Upstream AppServiceCore discovers /tv using APP_USER_AGENT (the
+          // primary TV UA), then the downgraded extractor removes -tcl.
+          headers: { 'User-Agent': SMART_TV_USER_AGENT, 'Accept-Language': 'en-US' }
         })
         if (!response.ok || !response.body) throw new Error('TV player discovery unavailable')
         const reader = response.body.getReader()

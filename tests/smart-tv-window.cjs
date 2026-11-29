@@ -20,7 +20,7 @@ const theSession = {
     assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.bypassCustomProtocolHandlers, true)
     if (url.includes('tv_config')) { assert.equal(options.headers['User-Agent'], SMART_TV_USER_AGENT); events.push(['config']); return { ok: true, text: async () => config } }
     if (url.endsWith('/tv')) { assert.equal(options.headers['User-Agent'], SMART_TV_USER_AGENT); events.push(['tv']); return { ok: true, text: async () => tv } }
-    if (url.includes('/att/get')) { assert.deepEqual(JSON.parse(options.body), tvAttestationBody()); assert.equal(options.headers['User-Agent'], TV_PROOF_USER_AGENT); events.push(['att']); return { ok: true, text: async () => maliciousInterpreter ? challenge.replace('www.google.com/js/', 'www.google.com.evil.example/js/') : challenge } }
+    if (url.includes('/att/get')) { assert.deepEqual(JSON.parse(options.body), tvAttestationBody()); assert.equal(options.headers['User-Agent'], TV_PROOF_USER_AGENT); assert.equal(options.headers['x-goog-api-key'], 'public-key'); assert.equal(options.headers['x-user-agent'], 'grpc-web-javascript/0.1'); events.push(['att']); return { ok: true, text: async () => maliciousInterpreter ? challenge.replace('www.google.com/js/', 'www.google.com.evil.example/js/') : challenge } }
     if (url === 'https://www.google.com/js/test') { assert.equal(options.headers['User-Agent'], TV_PROOF_USER_AGENT); events.push(['interpreter']); return { ok: true, text: async () => 'interpreter-source' } }
     if (TV_INTEGRITY_ENDPOINTS.includes(url)) {
       assert.deepEqual(JSON.parse(options.body), ['key', 'snapshot'])
