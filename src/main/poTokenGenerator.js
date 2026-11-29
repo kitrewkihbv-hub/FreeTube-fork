@@ -178,6 +178,10 @@ async function sharedInit() {
           'Access-Control-Allow-Methods': ['GET, HEAD, POST, PUT, DELETE, CONNECT, OPTIONS, TRACE, PATCH']
         }
       })
+    } else {
+      // Electron requires the callback even when a response has no headers.
+      // eslint-disable-next-line n/no-callback-literal
+      callback({})
     }
   })
 

@@ -46,11 +46,14 @@ async function testChallengeNetworkPolicy() {
   const source = fs.readFileSync('src/main/poTokenGenerator.js', 'utf8')
   const a = source.indexOf('async function sharedInit()'), b = source.indexOf('\n// Electron adaptation', a)
   assert.ok(a >= 0 && b > a)
-  let handler
-  const isolated = { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setUserAgent() {}, webRequest: { onBeforeSendHeaders() {}, onHeadersReceived() {}, onBeforeRequest(_filter, callback) { handler = callback } } }
+  let handler, headersHandler
+  const isolated = { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setUserAgent() {}, webRequest: { onBeforeSendHeaders() {}, onHeadersReceived(_filter, callback) { headersHandler = callback }, onBeforeRequest(_filter, callback) { handler = callback } } }
   const ctx = vm.createContext({ session: { fromPartition: () => isolated, defaultSession: { getUserAgent: () => 'Mozilla Electron/1' } }, theSession: null, cachedScript: null, smartProofContentsId: 42, smartProofIsTv: false, TV_PROOF_PAGE_URL: 'https://www.youtube.com/', URL, process: { env: {} }, __dirname: '/', join: () => '/', readFile: async () => 'async function x(){};export{x as default};' })
   vm.runInContext(source.slice(a, b), ctx)
   await ctx.sharedInit()
+  let callbackCalled = false
+  headersHandler({ responseHeaders: undefined }, () => { callbackCalled = true })
+  assert.equal(callbackCalled, true, 'Electron callback must run even when headers are missing')
   const allowed = (url, id = 42, resourceType = 'xhr') => { let result; handler({ url, webContentsId: id, resourceType }, value => { result = value }); return !result.cancel }
   assert.equal(allowed('https://www.google.com/js/interpreter'), true)
   assert.equal(allowed('https://www.youtube.com/api/jnn/v1/GenerateIT'), true)
