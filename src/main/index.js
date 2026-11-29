@@ -36,6 +36,7 @@ import { createMusicControlLifecycle } from './musicControlLifecycle.cjs'
 import { createTitleStatusFile } from './titleStatusFile.cjs'
 import { configureInnertubeHeaders } from './innertubeRequestHeaders.cjs'
 import { createTvPlayerDiscovery } from './tvPlayerDiscovery.cjs'
+import { safePlaybackDiagnostic } from './playbackDiagnosticFilter.cjs'
 import {
   cancelSignIn,
   ensureValidYouTubeAuth,
@@ -1141,6 +1142,16 @@ function runApp() {
             height: 800
           }
     })
+
+    // Opt in via environment for troubleshooting. Forward only whole,
+    // fixed-format playback diagnostics; renderer console output can contain
+    // signed URLs or account data and must never be forwarded wholesale.
+    if (process.env.MACTUBE_DIAGNOSTICS === '1') {
+      newWindow.webContents.on('console-message', (_event, details) => {
+        const safe = safePlaybackDiagnostic(details?.message)
+        if (safe) console.warn(safe)
+      })
+    }
 
     // region Ensure child windows use same options since electron 14
 
