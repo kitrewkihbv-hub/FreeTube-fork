@@ -140,6 +140,7 @@ export default {
 
   // Anonymous TV proof; no account data or renderer-supplied URLs are accepted.
   generateTvPoToken: () => ipcRenderer.invoke(IpcChannels.GENERATE_TV_PO_TOKEN),
+  discoverDowngradedTvPlayer: () => ipcRenderer.invoke(IpcChannels.DISCOVER_DOWNGRADED_TV_PLAYER),
 
   /**
    * @returns {Promise<import('../main/youtubeAccount').AccountState>}

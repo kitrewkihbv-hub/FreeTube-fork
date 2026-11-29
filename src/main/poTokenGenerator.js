@@ -3,7 +3,7 @@ import { formatPoFailure } from './poTokenErrors.cjs'
 import { parseSmartProofHomepage } from './smartProofHomepage.cjs'
 import { parseTvIdentity, SMART_TV_VERSION, SMART_TV_USER_AGENT } from './smartTvIdentity.cjs'
 import { TV_INTEGRITY_ENDPOINTS, parseTvIntegrity } from './tvIntegrity.cjs'
-import { TV_PROOF_PAGE_URL, TV_PROOF_USER_AGENT, tvProofDocument } from './tvProofOrigin.cjs'
+import { TV_PROOF_BASE_URL, TV_PROOF_PAGE_URL, TV_PROOF_USER_AGENT } from './tvProofOrigin.cjs'
 import { GOOG_API_KEY, parseLooseJSON } from 'bgutils-js/utils'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
@@ -193,8 +193,8 @@ async function sharedInit() {
         const allowed = !smartProofIsTv && url.protocol === 'https:' && !url.username && !url.password &&
           ((url.hostname === 'www.google.com' && url.pathname.startsWith('/js/')) ||
            (url.hostname === 'www.youtube.com' && url.pathname.startsWith('/api/jnn/v1/')))
-        // The TV origin is served locally by the isolated session's temporary
-        // protocol handler. All other TV renderer requests remain blocked.
+        // Only the exact static TV challenge document may navigate. Its base
+        // origin is set by Electron; no TV renderer network is permitted.
         const tvDocument = smartProofIsTv && details.resourceType === 'mainFrame' && details.url === TV_PROOF_PAGE_URL
         cancel = cancel || !(allowed || tvDocument || (!smartProofIsTv && details.url.startsWith('data:text/html,')))
       } catch { cancel = true }
@@ -222,7 +222,6 @@ async function sharedInit() {
 async function internalGenerateTvPoToken(proxyUrl) {
   const abort = new AbortController()
   let window
-  let tvProtocolActive = false
   let stage = 'tv-proxy'
   try {
     try {
@@ -237,8 +236,7 @@ async function internalGenerateTvPoToken(proxyUrl) {
         credentials: 'omit',
         redirect: 'error',
         signal: abort.signal,
-        // Main-process challenge requests must reach the network, not the
-        // temporary synthetic document handler installed below.
+        // Main-process challenge requests must not use custom protocol handlers.
         bypassCustomProtocolHandlers: true
       })
       if (!response.ok) throw new Error(`TV request failed with status ${response.status}`)
@@ -265,12 +263,8 @@ async function internalGenerateTvPoToken(proxyUrl) {
     if (interpreterUrl.protocol !== 'https:' || interpreterUrl.hostname !== 'www.google.com' || interpreterUrl.port || interpreterUrl.username || interpreterUrl.password || !interpreterUrl.pathname.startsWith('/js/')) throw new Error('TV challenge interpreter unavailable')
     stage = 'tv-interpreter'
     const interpreter = await getText(interpreterUrl.toString(), { headers: { 'User-Agent': TV_PROOF_USER_AGENT } })
-    // Match the upstream WebView's YouTube origin without loading a live page
-    // or granting the challenge window any network or account-session access.
-    // The handler is local to this isolated session and denies all other URLs.
-    stage = 'tv-window-protocol'
-    theSession.protocol.handle('https', tvProofDocument)
-    tvProtocolActive = true
+    // Load static data with a YouTube base origin, without installing a
+    // session-wide HTTPS handler or granting network/account access.
     stage = 'tv-window-create'
     window = new BrowserWindow({
       show: false,
@@ -287,7 +281,9 @@ async function internalGenerateTvPoToken(proxyUrl) {
     window.webContents.on('will-redirect', event => event.preventDefault())
     stage = 'tv-window-load'
     try {
-      await boundProofOperation(() => window.loadURL(TV_PROOF_PAGE_URL), 8000)
+      await boundProofOperation(() => window.loadURL(TV_PROOF_PAGE_URL, { baseURLForDataURL: TV_PROOF_BASE_URL }), 8000)
+      const origin = await boundProofOperation(() => window.webContents.executeJavaScript('location.origin'), 4000)
+      if (origin !== 'https://www.youtube.com') throw new Error('TV proof origin unavailable')
     } catch (error) {
       const knownCodes = ['ERR_FAILED', 'ERR_ABORTED', 'ERR_BLOCKED_BY_CLIENT', 'ERR_BLOCKED_BY_RESPONSE', 'ERR_INVALID_RESPONSE', 'ERR_UNKNOWN_URL_SCHEME']
       const code = String(error?.message || '').match(/\bERR_[A-Z_]+\b/)?.[0]
@@ -346,13 +342,6 @@ async function internalGenerateTvPoToken(proxyUrl) {
     if (window && !window.isDestroyed()) window.destroy()
     smartProofContentsId = undefined
     smartProofIsTv = false
-    if (tvProtocolActive) {
-      try { theSession.protocol.unhandle('https') } catch (error) {
-        // Do not use the shared proof session again with an unknown handler.
-        proofSessionUnsafe = true
-        console.warn(formatPoFailure('tv-protocol-cleanup', error))
-      }
-    }
   }
 }
 

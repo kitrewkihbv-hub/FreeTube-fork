@@ -57,7 +57,7 @@ jobs:
                 cat "$RUNNER_TEMP/tv-smoke.log"
                 # Keep one annotation per run so GitHub's per-step annotation
                 # limit does not hide failures in later orders or iterations.
-                detail=$(grep -E '\[PO-Token\]|Proof window smoke timed out' "$RUNNER_TEMP/tv-smoke.log" | tail -1 || true)
+                detail=$(grep -aE '\[PO-Token\]|Proof window smoke timed out' "$RUNNER_TEMP/tv-smoke.log" | tail -1 || true)
                 echo "::error::Proof smoke order=$order iteration=$iteration failed; ${detail:-no diagnostic}"
                 failed=1
               fi

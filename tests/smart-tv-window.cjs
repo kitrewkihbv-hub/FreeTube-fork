@@ -4,7 +4,7 @@ const fs = require('node:fs')
 const vm = require('node:vm')
 const { parseTvIdentity, SMART_TV_VERSION, SMART_TV_USER_AGENT, tvAttestationBody } = require('../src/main/smartTvIdentity.cjs')
 const { parseTvIntegrity, TV_INTEGRITY_ENDPOINTS } = require('../src/main/tvIntegrity.cjs')
-const { TV_PROOF_PAGE_URL, TV_PROOF_USER_AGENT, tvProofDocument } = require('../src/main/tvProofOrigin.cjs')
+const { TV_PROOF_BASE_URL, TV_PROOF_PAGE_URL, TV_PROOF_USER_AGENT } = require('../src/main/tvProofOrigin.cjs')
 const { formatPoFailure } = require('../src/main/poTokenErrors.cjs')
 const config = JSON.stringify({ challengeRequestKey: 'key', WEB_PLAYER_CONTEXT_CONFIG_ID_LIVING_ROOM_WATCH: { jsUrl: '/s/player/hash/tv-player-es6-tcl.vflset/tv-player-es6-tcl.js' } })
 const tv = JSON.stringify({ visitorData: 'visitor', LIVING_ROOM_PO_TOKEN_ID: 'living=' })
@@ -13,12 +13,8 @@ const source = fs.readFileSync('src/main/poTokenGenerator.js', 'utf8')
 const start = source.indexOf('async function internalGenerateTvPoToken('), end = source.indexOf('\n// Electron adaptation', start)
 assert.ok(start >= 0 && end > start)
 const events = [], logs = []
-let failMint = false, maliciousInterpreter = false, failUnregister = false, primaryIntegrity = '["integrity"]', primaryStatus = 200, alternateIntegrity = '["integrity"]'
+let failMint = false, maliciousInterpreter = false, badOrigin = false, primaryIntegrity = '["integrity"]', primaryStatus = 200, alternateIntegrity = '["integrity"]'
 const theSession = {
-  protocol: {
-    handle(scheme, handler) { assert.equal(scheme, 'https'); assert.equal(handler, tvProofDocument); events.push(['protocol-on']) },
-    unhandle(scheme) { assert.equal(scheme, 'https'); events.push(['protocol-off']); if (failUnregister) throw Error('SECRET CLEANUP') }
-  },
   async setProxy(config) { events.push(['proxy', config]) },
   async fetch(url, options) {
     assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.bypassCustomProtocolHandlers, true)
@@ -43,21 +39,22 @@ class BrowserWindow {
     assert.equal(options.show, false); assert.equal(options.webPreferences.session, theSession)
     assert.equal(options.webPreferences.sandbox, true); assert.equal(options.webPreferences.nodeIntegration, false)
     this.webContents = { id: 91, setUserAgent: ua => assert.equal(ua, TV_PROOF_USER_AGENT), setWindowOpenHandler: fn => assert.equal(fn().action, 'deny'), on() {}, executeJavaScript: async script => {
+      if (script === 'location.origin') { events.push(['origin']); return badOrigin ? 'null' : 'https://www.youtube.com' }
       if (script.includes('"phase":"snapshot"')) { events.push(['snapshot', script]); return 'snapshot' }
       events.push(['mint', script]); if (failMint) return { __ftError: true, message: 'HTTP status 403 secret=private', stage: 'webpo-mint' }; return 'session-token'
     } }
   }
-  async loadURL(url) { assert.equal(url, TV_PROOF_PAGE_URL); events.push(['load']) }
+  async loadURL(url, options) { assert.equal(url, TV_PROOF_PAGE_URL); assert.equal(options.baseURLForDataURL, TV_PROOF_BASE_URL); events.push(['load']) }
   isDestroyed() { return false }
   destroy() { events.push(['destroy']) }
 }
-const ctx = vm.createContext({ BrowserWindow, theSession, parseTvIdentity, parseTvIntegrity, TV_INTEGRITY_ENDPOINTS, TV_PROOF_PAGE_URL, TV_PROOF_USER_AGENT, tvProofDocument, SMART_TV_VERSION, SMART_TV_USER_AGENT, formatPoFailure, AbortController, URL, GOOG_API_KEY: 'public-key', cachedScript: 'return [FT_PARAMS]', smartProofContentsId: undefined, smartProofIsTv: false, proofSessionUnsafe: false, boundProofOperation: async work => work(), console: { warn: line => logs.push(line) } })
+const ctx = vm.createContext({ BrowserWindow, theSession, parseTvIdentity, parseTvIntegrity, TV_INTEGRITY_ENDPOINTS, TV_PROOF_BASE_URL, TV_PROOF_PAGE_URL, TV_PROOF_USER_AGENT, SMART_TV_VERSION, SMART_TV_USER_AGENT, formatPoFailure, AbortController, URL, GOOG_API_KEY: 'public-key', cachedScript: 'return [FT_PARAMS]', smartProofContentsId: undefined, smartProofIsTv: false, proofSessionUnsafe: false, boundProofOperation: async work => work(), console: { warn: line => logs.push(line) } })
 vm.runInContext(source.slice(start, end), ctx)
 ;(async () => {
   const result = await ctx.internalGenerateTvPoToken('proxy')
   assert.equal(result.poToken, 'session-token'); assert.equal(result.visitorData, 'visitor'); assert.equal(result.livingRoomId, 'living='); assert.equal(result.kind, 'tv-session')
   assert.ok(events.find(x => x[0] === 'mint')[1].includes('"livingRoomId":"living="'))
-  assert.deepEqual(events.map(x => x[0]), ['proxy', 'config', 'tv', 'att', 'interpreter', 'protocol-on', 'load', 'snapshot', 'integrity', 'mint', 'destroy', 'protocol-off'])
+  assert.deepEqual(events.map(x => x[0]), ['proxy', 'config', 'tv', 'att', 'interpreter', 'load', 'origin', 'snapshot', 'integrity', 'mint', 'destroy'])
   assert.equal(ctx.smartProofContentsId, undefined); assert.equal(ctx.smartProofIsTv, false)
   events.length = 0; logs.length = 0
   primaryIntegrity = '[null,"SECRET_RESPONSE"]'
@@ -87,9 +84,9 @@ vm.runInContext(source.slice(start, end), ctx)
   assert.equal(ctx.smartProofContentsId, undefined); assert.equal(ctx.smartProofIsTv, false)
   maliciousInterpreter = true
   await assert.rejects(ctx.internalGenerateTvPoToken(), /tv-attestation/)
-  maliciousInterpreter = false; failMint = false; failUnregister = true
-  await ctx.internalGenerateTvPoToken()
-  assert.equal(ctx.proofSessionUnsafe, true, 'a failed protocol cleanup makes the shared session unsafe')
-  assert.doesNotMatch(logs.join('\n'), /SECRET CLEANUP/)
+  maliciousInterpreter = false; failMint = false; badOrigin = true
+  events.length = 0
+  await assert.rejects(ctx.internalGenerateTvPoToken(), /tv-window-load/)
+  assert.ok(!events.find(x => x[0] === 'snapshot'), 'never mint from an opaque origin')
   console.log('Synthetic isolated TV proof orchestration tests passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })

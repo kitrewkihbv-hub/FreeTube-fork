@@ -1,6 +1,7 @@
 // SmartTube TV player support. Remote player code is evaluated only through
 // the caller's network-disabled sandbox; never execute it in the renderer.
 const { isGoogleVideoDirect } = require('./directClientSelection.cjs')
+const { SMART_TV_DOWNGRADED_VERSION } = require('../../../main/smartTvIdentity.cjs')
 
 function readFormat(format) {
   const cipher = format.signatureCipher || format.cipher
@@ -31,7 +32,18 @@ function timestampFromPlayer(source) {
   return Number(value)
 }
 async function createTvPlayer({ source, response, proof, clientVersion, solve }) {
-  if (proof?.kind !== 'tv-session' || typeof proof.poToken !== 'string' || !proof.poToken || proof.poToken.length > 4096 || typeof clientVersion !== 'string' || !clientVersion) throw new Error('Invalid TV proof')
+  if (proof?.kind !== 'tv-session' || typeof proof.poToken !== 'string' || !proof.poToken || proof.poToken.length > 4096) throw new Error('Invalid TV proof')
+  return createPairedTvPlayer({ source, response, clientVersion, solve, poToken: proof.poToken })
+}
+
+// TV_DOWNGRADED is not classified as requiring a TV proof upstream. Never
+// accept a Web or TV token in this path: this client is strictly anonymous.
+async function createDowngradedTvPlayer({ source, response, solve }) {
+  return createPairedTvPlayer({ source, response, clientVersion: SMART_TV_DOWNGRADED_VERSION, solve })
+}
+
+async function createPairedTvPlayer({ source, response, clientVersion, solve, poToken }) {
+  if (typeof clientVersion !== 'string' || !clientVersion || clientVersion.length > 128) throw new Error('Invalid TV client version')
   const signatureTimestamp = timestampFromPlayer(source)
   const streams = response?.streamingData || {}
   // Preserve all valid audio tracks, but never attach a proof to an untrusted URL.
@@ -74,9 +86,10 @@ async function createTvPlayer({ source, response, proof, clientVersion, solve })
         parsed.searchParams.set(sp, solutions.sig[sig])
       }
       if (parsed.searchParams.get('c') === 'TVHTML5') parsed.searchParams.set('cver', clientVersion)
-      parsed.searchParams.set('pot', proof.poToken)
+      if (poToken) parsed.searchParams.set('pot', poToken)
+      else parsed.searchParams.delete('pot')
       return parsed.toString()
     }
   }
 }
-module.exports = { tvPlayerScriptUrl, timestampFromPlayer, createTvPlayer }
+module.exports = { tvPlayerScriptUrl, timestampFromPlayer, createTvPlayer, createDowngradedTvPlayer }

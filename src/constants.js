@@ -48,6 +48,7 @@ const IpcChannels = {
 
   GENERATE_PO_TOKEN: 'generate-po-token',
   GENERATE_TV_PO_TOKEN: 'generate-tv-po-token',
+  DISCOVER_DOWNGRADED_TV_PLAYER: 'discover-downgraded-tv-player',
 
   ACCOUNT_GET_STATE: 'account-get-state',
   ACCOUNT_GET_TOKENS: 'account-get-tokens',

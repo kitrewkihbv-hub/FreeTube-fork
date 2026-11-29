@@ -26,8 +26,9 @@ import { createYouTubeWatchTracker } from './youtubeWatchTracker'
 import { hasLiveBadge } from './discoveryFeed'
 import { parseMusicSearchResults } from './musicSearch.cjs'
 import { directStreamQuality, isGoogleVideoDirect, isTrustedYouTubeManifest, selectDirectClient } from '../player/directClientSelection.cjs'
-import { SMART_TV_VERSION, SMART_TV_USER_AGENT, applyTvProofToContext } from '../../../main/smartTvIdentity.cjs'
-import { createTvPlayer, tvPlayerScriptUrl, timestampFromPlayer } from '../player/tvPlayback.cjs'
+import { SMART_TV_PROFILES, SMART_TV_DOWNGRADED_VERSION, SMART_TV_DOWNGRADED_USER_AGENT, applyTvProofToContext } from '../../../main/smartTvIdentity.cjs'
+import { createTvPlayer, createDowngradedTvPlayer, tvPlayerScriptUrl, timestampFromPlayer } from '../player/tvPlayback.cjs'
+import { normalizeDowngradedTvPlayerUrl } from '../player/downgradedTvPlayer.cjs'
 import meriyahSolver from '../player/tv-solver/meriyah-6.1.4.min.txt?tvSolverSource'
 import astringSolver from '../player/tv-solver/astring-1.9.0.min.txt?tvSolverSource'
 import ejsSolver from '../player/tv-solver/yt.solver.core.txt?tvSolverSource'
@@ -2378,48 +2379,136 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
     if (!response.ok) throw new Error('TV player script unavailable')
     const source = await withPlaybackTimeout(() => response.text(), 8000)
     const timestamp = timestampFromPlayer(source)
-    const tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: SMART_TV_USER_AGENT, fetchFunc: apiFetch }), 8000)
-    Object.assign(tv.session.context.client, applyTvProofToContext(tv.session.context.client, proof))
+    // SmartTube uses the same session proof and TCL extractor for both TV
+    // profiles. Try Samsung only when the first profile cannot supply usable
+    // direct formats; keep each request, decipher and media cver paired.
+    for (const profileName of ['tv', 'samsung']) {
+      const profile = SMART_TV_PROFILES[profileName]
+      try {
+        const tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: profile.userAgent, fetchFunc: apiFetch }), 8000)
+        Object.assign(tv.session.context.client, applyTvProofToContext(tv.session.context.client, proof, profileName))
+        delete tv.session.context.client.configInfo
+        delete tv.session.context.client.browserName
+        delete tv.session.context.client.browserVersion
+        // No client override: youtubei.js would replace the paired TV version and UA.
+        const cpn = Utils.generateRandomString(16)
+        const playerRequest = createPlayerRequestBody(id, timestamp, proof.poToken)
+        playerRequest.cpn = cpn
+        playerRequest.playbackContext.contentPlaybackContext.html5Preference = 'HTML5_PREF_WANTS'
+        playerRequest.playbackContext.devicePlaybackCapabilities = { supportsVp9Encoding: true, supportXhr: false }
+        tvStage = 'player-request'
+        const candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', playerRequest), 8000)
+        if (candidate?.data?.videoDetails?.isLiveContent || candidate?.data?.videoDetails?.isLive || candidate?.data?.videoDetails?.isPostLiveDvr || candidate?.data?.videoDetails?.isUpcoming || !directStreamQuality(candidate?.data, id)) {
+          console.warn(summarizeCandidate(profileName === 'tv' ? 'tv-session' : 'tv-samsung', candidate, id, [proof.poToken, proof.visitorData, proof.livingRoomId]))
+          continue
+        }
+        const streams = candidate.data.streamingData
+        // Strip untrusted URLs before the parser, preserving every trusted audio track.
+        streams.formats = (streams.formats || []).filter(isGoogleVideoDirect)
+        streams.adaptiveFormats = (streams.adaptiveFormats || []).filter(isGoogleVideoDirect)
+        tvStage = 'decipher'
+        onProgress('formats')
+        const player = await withPlaybackTimeout(() => createTvPlayer({
+          source,
+          response: candidate.data,
+          proof,
+          clientVersion: profile.version,
+          // The downloaded player is run only by the existing sandboxed iframe,
+          // which has no network, Node, or account access. Never log solver output.
+          solve: input => Platform.shim.eval({ output: `${meriyahSolver}\n${astringSolver}\n${ejsSolver}\nreturn jsc(${JSON.stringify(input)});` })
+        }), 15000)
+        tvStage = 'details'
+        onProgress('details')
+        const web = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.WEB, fetchFunc: apiFetch }), 8000)
+        web.session.player = player
+        const next = await withPlaybackTimeout(() => web.session.actions.execute('/next', createWatchNextRequestBody(id)), 8000)
+        const info = new YT.VideoInfo([candidate, next], web.session.actions, cpn)
+        if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) {
+          console.warn('[TV-Playback] stage=details; incomplete')
+          return null
+        }
+        await withPlaybackTimeout(() => decipherFormats(info.streaming_data.formats, player), 8000)
+        const accountGeneration = accountSessionGeneration
+        let accountClient = null
+        try { accountClient = await withPlaybackTimeout(() => getYouTubeAccountInnertube(), 5000) } catch { /* Account operations remain separate. */ }
+        const { clientName, clientVersion, osName, osVersion } = tv.session.context.client
+        return {
+          info,
+          selectedPlayer: profileName === 'tv' ? 'tv-session' : 'tv-samsung',
+          smartDirect: true,
+          smartNextStage: isRefresh ? 1 : TV_REFRESH_STAGE,
+          poToken: undefined,
+          clientInfo: { clientName: Constants.CLIENT_NAME_IDS[clientName], clientVersion, osName, osVersion },
+          adEndTimeUnixMs: 0,
+          contentDisclosures: extractLocalContentDisclosures(info),
+          watchTracker: accountClient?.session?.logged_in && accountGeneration === accountSessionGeneration
+            ? createYouTubeWatchTracker({ session: accountClient.session, tracking: candidate.data.playbackTracking, cpn, isActive: () => accountGeneration === accountSessionGeneration && accountInnertube === accountClient })
+            : null
+        }
+      } catch {
+        console.warn(`[TV-Playback] source=${profileName === 'tv' ? 'tv-session' : 'tv-samsung'}; stage=${tvStage}; unavailable`)
+      }
+    }
+    return null
+  } catch {
+    console.warn(`[TV-Playback] stage=${tvStage}; unavailable`)
+    throw new Error('TV playback source unavailable')
+  }
+}
+
+// The downgraded TV client has its own /tv player and a non-TCL solver path.
+// It is anonymous and intentionally does not reuse a TV or Web proof.
+async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
+  let stage = 'discovery'
+  try {
+    onProgress('player')
+    const discovered = await withPlaybackTimeout(() => window.ftElectron.discoverDowngradedTvPlayer(), 18000)
+    const playerUrl = normalizeDowngradedTvPlayerUrl(discovered)
+    const apiFetch = async (input, init = {}) => {
+      const abort = new AbortController()
+      const timer = setTimeout(() => abort.abort(), 8000)
+      try { return await fetch(input, { ...init, signal: abort.signal, credentials: 'omit', redirect: 'error' }) } finally { clearTimeout(timer) }
+    }
+    stage = 'player-script'
+    const scriptResponse = await withPlaybackTimeout(() => apiFetch(playerUrl), 10000)
+    if (!scriptResponse.ok) throw new Error('TV player script unavailable')
+    const source = await withPlaybackTimeout(() => scriptResponse.text(), 8000)
+    const timestamp = timestampFromPlayer(source)
+    const tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: SMART_TV_DOWNGRADED_USER_AGENT, fetchFunc: apiFetch }), 8000)
+    Object.assign(tv.session.context.client, { clientName: 'TVHTML5', clientVersion: SMART_TV_DOWNGRADED_VERSION, userAgent: SMART_TV_DOWNGRADED_USER_AGENT, clientScreen: 'WATCH' })
     delete tv.session.context.client.configInfo
     delete tv.session.context.client.browserName
     delete tv.session.context.client.browserVersion
-    // No client override: youtubei.js would replace the paired TV version and UA.
+    delete tv.session.context.client.tvAppInfo
     const cpn = Utils.generateRandomString(16)
-    const playerRequest = createPlayerRequestBody(id, timestamp, proof.poToken)
-    playerRequest.cpn = cpn
-    playerRequest.playbackContext.contentPlaybackContext.html5Preference = 'HTML5_PREF_WANTS'
-    playerRequest.playbackContext.devicePlaybackCapabilities = { supportsVp9Encoding: true, supportXhr: false }
-    tvStage = 'player-request'
-    const candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', playerRequest), 8000)
+    const body = createPlayerRequestBody(id, timestamp, undefined)
+    delete body.serviceIntegrityDimensions
+    body.cpn = cpn
+    body.playbackContext.contentPlaybackContext.html5Preference = 'HTML5_PREF_WANTS'
+    body.playbackContext.devicePlaybackCapabilities = { supportsVp9Encoding: true, supportXhr: false }
+    stage = 'player-request'
+    const candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', body), 8000)
     if (candidate?.data?.videoDetails?.isLiveContent || candidate?.data?.videoDetails?.isLive || candidate?.data?.videoDetails?.isPostLiveDvr || candidate?.data?.videoDetails?.isUpcoming || !directStreamQuality(candidate?.data, id)) {
-      console.warn(summarizeCandidate('tv-session', candidate, id, [proof.poToken, proof.visitorData, proof.livingRoomId]))
+      console.warn(summarizeCandidate('tv-downgraded', candidate, id))
       return null
     }
     const streams = candidate.data.streamingData
-    // Strip untrusted URLs before the parser, preserving every trusted audio track.
     streams.formats = (streams.formats || []).filter(isGoogleVideoDirect)
     streams.adaptiveFormats = (streams.adaptiveFormats || []).filter(isGoogleVideoDirect)
-    tvStage = 'decipher'
+    stage = 'decipher'
     onProgress('formats')
-    const player = await withPlaybackTimeout(() => createTvPlayer({
+    const player = await withPlaybackTimeout(() => createDowngradedTvPlayer({
       source,
       response: candidate.data,
-      proof,
-      clientVersion: SMART_TV_VERSION,
-      // The downloaded player is run only by the existing sandboxed iframe,
-      // which has no network, Node, or account access. Never log solver output.
       solve: input => Platform.shim.eval({ output: `${meriyahSolver}\n${astringSolver}\n${ejsSolver}\nreturn jsc(${JSON.stringify(input)});` })
     }), 15000)
-    tvStage = 'details'
+    stage = 'details'
     onProgress('details')
     const web = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.WEB, fetchFunc: apiFetch }), 8000)
     web.session.player = player
     const next = await withPlaybackTimeout(() => web.session.actions.execute('/next', createWatchNextRequestBody(id)), 8000)
     const info = new YT.VideoInfo([candidate, next], web.session.actions, cpn)
-    if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) {
-      console.warn('[TV-Playback] stage=details; incomplete')
-      return null
-    }
+    if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) return null
     await withPlaybackTimeout(() => decipherFormats(info.streaming_data.formats, player), 8000)
     const accountGeneration = accountSessionGeneration
     let accountClient = null
@@ -2427,9 +2516,9 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
     const { clientName, clientVersion, osName, osVersion } = tv.session.context.client
     return {
       info,
-      selectedPlayer: 'tv-session',
+      selectedPlayer: 'tv-downgraded',
       smartDirect: true,
-      smartNextStage: isRefresh ? 1 : TV_REFRESH_STAGE,
+      smartNextStage: 1,
       poToken: undefined,
       clientInfo: { clientName: Constants.CLIENT_NAME_IDS[clientName], clientVersion, osName, osVersion },
       adEndTimeUnixMs: 0,
@@ -2439,8 +2528,8 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
         : null
     }
   } catch {
-    console.warn(`[TV-Playback] stage=${tvStage}; unavailable`)
-    throw new Error('TV playback source unavailable')
+    console.warn(`[TV-Playback] source=tv-downgraded; stage=${stage}; unavailable`)
+    return null
   }
 }
 
@@ -2533,12 +2622,17 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       try {
         const tv = await getSmartTvDirectInfo(id, playerFallbackStage === TV_REFRESH_STAGE, onProgress)
         if (tv) {
-          console.warn('[TV-Playback] source=tv-session; selected')
+          console.warn(`[TV-Playback] source=${tv.selectedPlayer === 'tv-samsung' ? 'tv-samsung' : 'tv-session'}; selected`)
           return tv
         }
         console.warn('[TV-Playback] source=tv-session; not-selected')
       } catch {
         console.warn('TV session playback was unavailable; trying the existing fallbacks.')
+      }
+      const downgraded = await getSmartDowngradedTvDirectInfo(id, onProgress)
+      if (downgraded) {
+        console.warn('[TV-Playback] source=tv-downgraded; selected')
+        return downgraded
       }
     }
     try {

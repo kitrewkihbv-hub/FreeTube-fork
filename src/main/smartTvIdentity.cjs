@@ -3,6 +3,14 @@
 // Android WebView or the TCL-specific n-parameter solver.
 const SMART_TV_VERSION = '7.20260901.15.00'
 const SMART_TV_USER_AGENT = 'Mozilla/5.0 (Linux armeabi-v7a; Android 7.1.2; Fire OS 6.0) Cobalt/22.lts.3.306369-gold (unlike Gecko) v8/8.8.278.8-jit gles Starboard/13, Amazon_ATV_mediatek8695_2019/NS6294 (Amazon, AFTMM, Wireless) com.amazon.firetv.youtube/22.3.r2.v66.0'
+const SMART_TV_SAMSUNG_VERSION = '5.20260707'
+const SMART_TV_SAMSUNG_USER_AGENT = 'Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1'
+const SMART_TV_DOWNGRADED_VERSION = '5.20260901'
+const SMART_TV_DOWNGRADED_USER_AGENT = 'Mozilla/5.0 (DirectFB; Linux x86_64) Cobalt/4.13031-qa (unlike Gecko) Starboard/1'
+const SMART_TV_PROFILES = Object.freeze({
+  tv: Object.freeze({ version: SMART_TV_VERSION, userAgent: SMART_TV_USER_AGENT }),
+  samsung: Object.freeze({ version: SMART_TV_SAMSUNG_VERSION, userAgent: SMART_TV_SAMSUNG_USER_AGENT, osName: 'Tizen', osVersion: '2.4.0', deviceMake: 'Samsung', deviceModel: 'UKS9800' })
+})
 
 function field(source, key) {
   const match = source.match(new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`))
@@ -47,8 +55,9 @@ function tvAttestationBody() {
   return { context: { client: { clientName: 'TVHTML5', clientVersion: SMART_TV_VERSION } }, engagementType: 'ENGAGEMENT_TYPE_UNBOUND' }
 }
 // A Web/content proof and TV/session proof are not interchangeable.
-function applyTvProofToContext(client, proof) {
-  if (!client || proof?.kind !== 'tv-session' || !bounded(proof.visitorData) || !bounded(proof.livingRoomId) || !bounded(proof.poToken)) throw new Error('Invalid TV proof binding')
-  return { ...client, clientName: 'TVHTML5', clientVersion: SMART_TV_VERSION, userAgent: SMART_TV_USER_AGENT, visitorData: proof.visitorData, tvAppInfo: { ...client.tvAppInfo, livingRoomPoTokenId: proof.livingRoomId } }
+function applyTvProofToContext(client, proof, profile = 'tv') {
+  if (!client || !Object.hasOwn(SMART_TV_PROFILES, profile) || proof?.kind !== 'tv-session' || !bounded(proof.visitorData) || !bounded(proof.livingRoomId) || !bounded(proof.poToken)) throw new Error('Invalid TV proof binding')
+  const { version, userAgent, ...device } = SMART_TV_PROFILES[profile]
+  return { ...client, ...device, clientName: 'TVHTML5', clientVersion: version, userAgent, visitorData: proof.visitorData, tvAppInfo: { ...client.tvAppInfo, livingRoomPoTokenId: proof.livingRoomId } }
 }
-module.exports = { SMART_TV_VERSION, SMART_TV_USER_AGENT, parseTvIdentity, tvAttestationBody, applyTvProofToContext }
+module.exports = { SMART_TV_VERSION, SMART_TV_USER_AGENT, SMART_TV_SAMSUNG_VERSION, SMART_TV_SAMSUNG_USER_AGENT, SMART_TV_DOWNGRADED_VERSION, SMART_TV_DOWNGRADED_USER_AGENT, SMART_TV_PROFILES, parseTvIdentity, tvAttestationBody, applyTvProofToContext }

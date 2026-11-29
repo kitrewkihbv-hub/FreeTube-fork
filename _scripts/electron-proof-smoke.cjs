@@ -31,20 +31,6 @@ app.whenReady().then(async () => {
   const att = { R: { bgChallenge: { program: 'smoke-program' } } }
   const html = `ytcfg.set(${JSON.stringify(config)});window.ytAtN(${JSON.stringify(att)})`
   const isolated = session.fromPartition('potoken', { cache: false })
-  // Report only fixed protocol milestones for this synthetic test.
-  const proofProtocol = isolated.protocol
-  const realHandle = proofProtocol.handle.bind(proofProtocol)
-  proofProtocol.handle = (scheme, handler) => realHandle(scheme, request => {
-    console.log(`Proof smoke protocol: page=${request.url === 'https://www.youtube.com/'}; get=${request.method === 'GET'}`)
-    try {
-      const result = handler(request)
-      console.log(`Proof smoke protocol: response=${result?.status === 200 ? 'ok' : 'other'}`)
-      return result
-    } catch (error) {
-      console.log(`Proof smoke protocol: handler-error=${error?.name === 'TypeError' ? 'type' : 'other'}`)
-      throw error
-    }
-  })
   const tvConfig = JSON.stringify({ challengeRequestKey: 'tv-key', WEB_PLAYER_CONTEXT_CONFIG_ID_LIVING_ROOM_WATCH: { jsUrl: '/s/player/hash/tv-player-es6-tcl.vflset/tv-player-es6-tcl.js' } })
   const tvPage = JSON.stringify({ visitorData: 'tv-visitor', LIVING_ROOM_PO_TOKEN_ID: 'living=' })
   const tvChallenge = JSON.stringify({ bgChallenge: { program: 'tv-program', globalName: 'guard', interpreterUrl: { privateDoNotAccessOrElseTrustedResourceUrlWrappedValue: '//www.google.com/js/test' } } })

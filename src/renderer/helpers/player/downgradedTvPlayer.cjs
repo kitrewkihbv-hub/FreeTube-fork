@@ -6,6 +6,9 @@ function downgradedTvPlayerUrl(tvHtml) {
   const encoded = tvHtml.match(/"player_url"\s*:\s*("(?:[^"\\]|\\.)*")/)?.[1]
   let value
   try { value = JSON.parse(encoded) } catch { throw new Error('TV player configuration unavailable') }
+  return normalizeDowngradedTvPlayerUrl(value)
+}
+function normalizeDowngradedTvPlayerUrl(value) {
   if (typeof value !== 'string' || !value || value.length > 4096) throw new Error('TV player configuration unavailable')
   let url
   try { url = new URL(value, 'https://www.youtube.com') } catch { throw new Error('Untrusted TV player URL') }
@@ -22,4 +25,4 @@ function downgradedTvPlayerUrl(tvHtml) {
   url.hash = ''
   return url.toString()
 }
-module.exports = { downgradedTvPlayerUrl }
+module.exports = { downgradedTvPlayerUrl, normalizeDowngradedTvPlayerUrl }

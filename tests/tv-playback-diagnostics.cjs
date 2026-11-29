@@ -8,11 +8,12 @@ const end = local.indexOf("  onProgress('web')", start)
 assert.ok(start >= 0 && end > start)
 const selection = local.slice(start, end).replace('export async function', 'async function') + '\n  return null\n}'
 const logs = []
-let tvResult, directResult, tvFailure, directFailure
+let tvResult, downgradedResult, directResult, tvFailure, directFailure
 const ctx = vm.createContext({
   process: { env: { IS_ELECTRON: true } }, TV_REFRESH_STAGE: 100,
   console: { warn: msg => logs.push(msg) },
   getSmartTvDirectInfo: async () => { if (tvFailure) throw Error('SECRET_TOKEN'); return tvResult },
+  getSmartDowngradedTvDirectInfo: async () => downgradedResult,
   getSmartTubeDirectInfo: async () => { if (directFailure) throw Error('SECRET_URL'); return directResult }
 })
 vm.runInContext(selection, ctx)
@@ -21,7 +22,9 @@ const run = async options => { logs.length = 0; await ctx.getLocalVideoInfo('SEC
   tvResult = { selectedPlayer: 'tv-session' }
   assert.match(await run({ smartPlayback: true }), /attempt=initial[\s\S]*source=tv-session; selected/)
   assert.match(await run({ smartPlayback: true, playerFallbackStage: 100 }), /attempt=refresh/)
-  tvResult = null; directResult = { selectedPlayer: 'ios' }
+  tvResult = null; downgradedResult = { selectedPlayer: 'tv-downgraded' }
+  assert.match(await run({ smartPlayback: true }), /source=tv-session; not-selected[\s\S]*source=tv-downgraded; selected/)
+  downgradedResult = null; directResult = { selectedPlayer: 'ios' }
   assert.match(await run({ smartPlayback: true }), /source=tv-session; not-selected[\s\S]*source=ios; selected/)
   directResult = { selectedPlayer: 'SECRET_URL' }
   assert.match(await run({ smartPlayback: true }), /source=other; selected/)

@@ -1815,7 +1815,7 @@ export default defineComponent({
             return
           case 403: {
             // Only fixed client labels and a boolean: never log a media URL or token.
-            const sources = ['tv-session', 'visionos', 'ios', 'android-vr', 'web', 'authenticated-embedded', 'embedded']
+            const sources = ['tv-session', 'tv-samsung', 'tv-downgraded', 'visionos', 'ios', 'android-vr', 'web', 'authenticated-embedded', 'embedded']
             const source = sources.includes(this.selectedPlayer) ? this.selectedPlayer : 'other'
             console.warn(`[TV-Playback] media=403; source=${source}; loaded=${this.videoPlayerLoaded === true}`)
             this.handleWatchProgressAutoSaveWhenProgressEnabled()

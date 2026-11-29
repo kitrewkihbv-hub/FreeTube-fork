@@ -48,7 +48,8 @@ async function testChallengeNetworkPolicy() {
   assert.ok(a >= 0 && b > a)
   let handler, headersHandler
   const isolated = { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setUserAgent() {}, webRequest: { onBeforeSendHeaders() {}, onHeadersReceived(_filter, callback) { headersHandler = callback }, onBeforeRequest(_filter, callback) { handler = callback } } }
-  const ctx = vm.createContext({ session: { fromPartition: () => isolated, defaultSession: { getUserAgent: () => 'Mozilla Electron/1' } }, theSession: null, cachedScript: null, smartProofContentsId: 42, smartProofIsTv: false, TV_PROOF_PAGE_URL: 'https://www.youtube.com/', URL, process: { env: {} }, __dirname: '/', join: () => '/', readFile: async () => 'async function x(){};export{x as default};' })
+  const { TV_PROOF_PAGE_URL } = require('../src/main/tvProofOrigin.cjs')
+  const ctx = vm.createContext({ session: { fromPartition: () => isolated, defaultSession: { getUserAgent: () => 'Mozilla Electron/1' } }, theSession: null, cachedScript: null, smartProofContentsId: 42, smartProofIsTv: false, TV_PROOF_PAGE_URL, URL, process: { env: {} }, __dirname: '/', join: () => '/', readFile: async () => 'async function x(){};export{x as default};' })
   vm.runInContext(source.slice(a, b), ctx)
   await ctx.sharedInit()
   let callbackCalled = false
@@ -62,8 +63,9 @@ async function testChallengeNetworkPolicy() {
   assert.equal(allowed('https://www.youtube.com/youtubei/v1/player'), false)
   assert.equal(allowed('https://www.youtube.com/youtubei/v1/att/get'), false)
   ctx.smartProofIsTv = true
-  assert.equal(allowed('https://www.youtube.com/', 42, 'mainFrame'), true)
-  assert.equal(allowed('https://www.youtube.com/', 42, 'xhr'), false)
+  assert.equal(allowed(TV_PROOF_PAGE_URL, 42, 'mainFrame'), true)
+  assert.equal(allowed(TV_PROOF_PAGE_URL, 42, 'xhr'), false)
+  assert.equal(allowed('https://www.youtube.com/', 42, 'mainFrame'), false)
   assert.equal(allowed('https://www.youtube.com/?other', 42, 'mainFrame'), false)
   assert.equal(allowed('data:text/html,unexpected', 42, 'mainFrame'), false)
   assert.equal(allowed('https://www.youtube.com/youtubei/v1/att/get'), false)

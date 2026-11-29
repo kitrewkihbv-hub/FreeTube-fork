@@ -35,6 +35,7 @@ import { startLocalControlServer } from './localControlServer.cjs'
 import { createMusicControlLifecycle } from './musicControlLifecycle.cjs'
 import { createTitleStatusFile } from './titleStatusFile.cjs'
 import { configureInnertubeHeaders } from './innertubeRequestHeaders.cjs'
+import { createTvPlayerDiscovery } from './tvPlayerDiscovery.cjs'
 import {
   cancelSignIn,
   ensureValidYouTubeAuth,
@@ -1422,6 +1423,11 @@ function runApp() {
 
   ipcMain.handle(IpcChannels.GENERATE_TV_PO_TOKEN, (event) => {
     if (isFreeTubeUrl(event.senderFrame.url)) return generateTvPoToken(proxyUrl)
+  })
+
+  const discoverTvPlayer = createTvPlayerDiscovery(() => session.fromPartition('tv-player-discovery', { cache: false }))
+  ipcMain.handle(IpcChannels.DISCOVER_DOWNGRADED_TV_PLAYER, (event) => {
+    if (isFreeTubeUrl(event.senderFrame.url)) return discoverTvPlayer(proxyUrl)
   })
 
   ipcMain.handle(IpcChannels.ACCOUNT_GET_STATE, async (event) => {

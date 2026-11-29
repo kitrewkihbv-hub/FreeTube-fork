@@ -6,7 +6,7 @@ const vm = require('node:vm')
 const { directStreamQuality, isGoogleVideoDirect } = require('../src/renderer/helpers/player/directClientSelection.cjs')
 const { withPlaybackTimeout } = require('../src/renderer/helpers/player/smartPlayback.cjs')
 const { createTvPlayer, tvPlayerScriptUrl, timestampFromPlayer } = require('../src/renderer/helpers/player/tvPlayback.cjs')
-const { SMART_TV_VERSION, SMART_TV_USER_AGENT, applyTvProofToContext } = require('../src/main/smartTvIdentity.cjs')
+const { SMART_TV_VERSION, SMART_TV_USER_AGENT, SMART_TV_SAMSUNG_VERSION, SMART_TV_SAMSUNG_USER_AGENT, SMART_TV_PROFILES, applyTvProofToContext } = require('../src/main/smartTvIdentity.cjs')
 const { configureInnertubeHeaders } = require('../src/main/innertubeRequestHeaders.cjs')
 const proof = { kind: 'tv-session', poToken: 'session-proof', visitorData: 'tv-visitor', livingRoomId: 'living-id=', playerUrl: 'https://www.youtube.com/s/player/hash/tv-player-es6-tcl.vflset/tv-player-es6-tcl.js' }
 const source = `(function(){function Box(url,s,sig){this.v={};if(sig)this.v.s=sig} Box.prototype.set=function(k,v){this.v[k]=v}; Box.prototype.get=function(k){return this.v[k]}; Box.prototype.transform=function(){this.v.n=this.v.n.split('').reverse().join('')}; function Factory(url,s,sig){var box=new Box(url,s,sig);box.set("alr","yes");return box} var cfg={signatureTimestamp:12345001}; }).call(this);`
@@ -18,12 +18,15 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
   const a = local.indexOf('async function getSmartTvDirectInfo('), b = local.indexOf('\n/**', a)
   assert.ok(a >= 0 && b > a)
   const reqs = [], sessions = []
+  let rejectPrimary = false
   const fetch = async (request, init = {}) => {
     const url = typeof request === 'string' ? request : request.url
     assert.equal(init.credentials, 'omit'); assert.equal(init.redirect, 'error')
     if (url.includes('/s/player/')) return new Response(source)
-    reqs.push({ url, body: JSON.parse(init.body), headers: init.headers })
-    return new Response(JSON.stringify(url.includes('/player') ? structuredClone(response) : { contents: {} }))
+    const body = JSON.parse(init.body)
+    reqs.push({ url, body, headers: init.headers })
+    const rejected = rejectPrimary && url.includes('/player') && body.context.client.clientVersion === SMART_TV_VERSION
+    return new Response(JSON.stringify(url.includes('/player') ? rejected ? { playabilityStatus: { status: 'ERROR' } } : structuredClone(response) : { contents: {} }))
   }
   const createInnertube = async opts => {
     const session = await Session.create({ client_type: opts.clientType, user_agent: opts.userAgent, retrieve_player: false, retrieve_innertube_config: false, generate_session_locally: true, enable_session_cache: false, fetch: opts.fetchFunc })
@@ -36,7 +39,8 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
     console: { warn: message => logs.push(message) },
     window: { ftElectron: { generateTvPoToken: async () => proof } }, fetch, AbortController, setTimeout, clearTimeout,
     withPlaybackTimeout, tvPlayerScriptUrl, timestampFromPlayer, createTvPlayer, applyTvProofToContext, directStreamQuality, isGoogleVideoDirect,
-    SMART_TV_VERSION, SMART_TV_USER_AGENT, TV_REFRESH_STAGE: 100, ClientType, Constants, createInnertube,
+    SMART_TV_PROFILES, TV_REFRESH_STAGE: 100, ClientType, Constants, createInnertube,
+    summarizeCandidate: kind => `[synthetic] ${kind} rejected`,
     createPlayerRequestBody: (videoId, timestamp, poToken, client) => ({ videoId, playbackContext: { contentPlaybackContext: { signatureTimestamp: timestamp } }, serviceIntegrityDimensions: { poToken }, client }),
     createWatchNextRequestBody: videoId => ({ videoId }), Utils: { generateRandomString: () => 'cpn' }, meriyahSolver, astringSolver, ejsSolver,
     Platform: { shim: { eval: async data => JSON.parse(vm.runInNewContext(`JSON.stringify((function(){${data.output}})())`, { URL }, { timeout: 10000 })) } },
@@ -61,6 +65,25 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
   assert.equal(decoded.searchParams.get('n'), 'cba'); assert.equal(decoded.searchParams.get('pot'), proof.poToken)
   const refresh = await context.getSmartTvDirectInfo('abcdefghijk', true)
   assert.equal(refresh.smartNextStage, 1)
+  rejectPrimary = true
+  const beforeSamsung = reqs.length
+  const samsung = await context.getSmartTvDirectInfo('abcdefghijk', false)
+  assert.equal(samsung.selectedPlayer, 'tv-samsung')
+  const samsungRequest = reqs[beforeSamsung + 1]
+  assert.equal(samsungRequest.body.context.client.clientVersion, SMART_TV_SAMSUNG_VERSION)
+  assert.equal(samsungRequest.body.context.client.userAgent, SMART_TV_SAMSUNG_USER_AGENT)
+  assert.equal(samsungRequest.body.context.client.osName, 'Tizen')
+  assert.equal(samsungRequest.body.context.client.visitorData, proof.visitorData)
+  assert.equal(samsungRequest.body.context.client.tvAppInfo.livingRoomPoTokenId, proof.livingRoomId)
+  assert.equal(samsungRequest.body.serviceIntegrityDimensions.poToken, proof.poToken)
+  assert.equal(samsungRequest.headers.get('x-youtube-client-version'), SMART_TV_SAMSUNG_VERSION)
+  const samsungHeaders = Object.fromEntries(samsungRequest.headers.entries())
+  configureInnertubeHeaders(samsungHeaders, samsungRequest.url)
+  assert.equal(samsungHeaders['User-Agent'], SMART_TV_SAMSUNG_USER_AGENT)
+  const samsungMedia = new URL(await samsung.info.actions.session.player.decipher(response.streamingData.adaptiveFormats[0].url))
+  assert.equal(samsungMedia.searchParams.get('cver'), SMART_TV_SAMSUNG_VERSION)
+  assert.equal(samsungMedia.searchParams.get('pot'), proof.poToken)
+  rejectPrimary = false
   context.YT.VideoInfo = class { constructor() { this.primary_info = null } }
   assert.equal(await context.getSmartTvDirectInfo('abcdefghijk', false), null)
   assert.ok(logs.includes('[TV-Playback] stage=details; incomplete'))
