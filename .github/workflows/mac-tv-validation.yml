@@ -1,4 +1,4 @@
-# Offline macOS validation only: no release and no live YouTube credentials.
+# Offline macOS validation only: includes TV integrity fallback; no live YouTube credentials.
 name: Mac TV Playback Validation
 on:
   push:

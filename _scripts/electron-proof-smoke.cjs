@@ -15,6 +15,8 @@ app.whenReady().then(async () => {
   const tvConfig = JSON.stringify({ challengeRequestKey: 'tv-key', WEB_PLAYER_CONTEXT_CONFIG_ID_LIVING_ROOM_WATCH: { jsUrl: '/s/player/hash/tv-player-es6-tcl.vflset/tv-player-es6-tcl.js' } })
   const tvPage = JSON.stringify({ visitorData: 'tv-visitor', LIVING_ROOM_PO_TOKEN_ID: 'living=' })
   const tvChallenge = JSON.stringify({ bgChallenge: { program: 'tv-program', globalName: 'guard', interpreterUrl: { privateDoNotAccessOrElseTrustedResourceUrlWrappedValue: '//www.google.com/js/test' } } })
+  let invalidPrimary = false
+  let usedAlternate = false
   isolated.fetch = async (url, opts) => {
     if (opts.credentials !== 'omit' || opts.redirect !== 'error') throw Error('bad anonymous request')
     let text
@@ -23,9 +25,10 @@ app.whenReady().then(async () => {
     else if (url === 'https://www.youtube.com/tv') text = tvPage
     else if (url.startsWith('https://www.youtube.com/youtubei/v1/att/get?')) text = tvChallenge
     else if (url === 'https://www.google.com/js/test') text = 'synthetic interpreter'
-    else if (url === 'https://www.youtube.com/api/jnn/v1/GenerateIT') {
+    else if (url === 'https://www.youtube.com/api/jnn/v1/GenerateIT' || url === 'https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/GenerateIT') {
       if (opts.body !== '["tv-key","snapshot"]') throw Error('bad TV integrity binding')
-      text = '["integrity"]'
+      if (url.startsWith('https://jnn-pa.googleapis.com/')) usedAlternate = true
+      text = invalidPrimary && !usedAlternate ? '[null]' : '["integrity"]'
     } else throw Error('unexpected synthetic request')
     return { ok: true, text: async () => text }
   }
@@ -33,6 +36,9 @@ app.whenReady().then(async () => {
   if (result.source !== 'smarttube-homepage' || result.poToken !== 'smoke-proof' || result.visitorData !== 'smoke-visitor' || result.webClient.clientVersion !== 'smoke-version') throw Error('proof binding mismatch')
   const tvResult = await generateTvPoToken()
   if (tvResult.kind !== 'tv-session' || tvResult.poToken !== 'tv-proof' || tvResult.visitorData !== 'tv-visitor' || tvResult.livingRoomId !== 'living=') throw Error('TV proof binding mismatch')
+  invalidPrimary = true
+  const retryResult = await generateTvPoToken()
+  if (!usedAlternate || retryResult.poToken !== 'tv-proof' || retryResult.visitorData !== 'tv-visitor' || retryResult.livingRoomId !== 'living=') throw Error('TV integrity fallback mismatch')
   console.log('Actual Electron isolated Web and TV proof windows passed (synthetic data; no YouTube playback).')
   clearTimeout(timer)
   app.exit(0)

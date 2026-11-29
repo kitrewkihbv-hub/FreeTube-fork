@@ -2,6 +2,7 @@ import { session, BrowserWindow } from 'electron'
 import { formatPoFailure } from './poTokenErrors.cjs'
 import { parseSmartProofHomepage } from './smartProofHomepage.cjs'
 import { parseTvIdentity, SMART_TV_VERSION, SMART_TV_USER_AGENT } from './smartTvIdentity.cjs'
+import { TV_INTEGRITY_ENDPOINTS, parseTvIntegrity } from './tvIntegrity.cjs'
 import { GOOG_API_KEY, parseLooseJSON } from 'bgutils-js/utils'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
@@ -281,14 +282,27 @@ async function internalGenerateTvPoToken(proxyUrl) {
     const snapshot = await execute({ kind: 'tv-session', phase: 'snapshot', challenge, interpreter }, 15000)
     if (typeof snapshot !== 'string' || !snapshot || snapshot.length > 1_000_000) throw new Error('TV challenge snapshot unavailable')
     stage = 'tv-integrity'
-    const integrity = JSON.parse(await getText('https://www.youtube.com/api/jnn/v1/GenerateIT', {
+    let integrityToken
+    const integrityRequest = {
       method: 'POST',
-      headers: { 'content-type': 'application/json+protobuf', 'x-goog-api-key': GOOG_API_KEY, 'x-user-agent': 'grpc-web-javascript/0.1' },
+      headers: { 'content-type': 'application/json+protobuf', 'x-goog-api-key': GOOG_API_KEY, 'x-user-agent': 'grpc-web-javascript/0.1', Accept: 'application/json' },
       body: JSON.stringify([identity.requestKey, snapshot])
-    }))
-    if (typeof integrity?.[0] !== 'string' || !integrity[0] || integrity[0].length > 100_000) throw new Error('TV integrity token unavailable')
+    }
+    // SmartTube documents both Google GenerateIT endpoints. Try the second
+    // only when the first completed successfully but returned no usable token;
+    // do not retry a network error or an HTTP rejection, particularly 403/429.
+    for (const [index, endpoint] of TV_INTEGRITY_ENDPOINTS.entries()) {
+      const result = parseTvIntegrity(await getText(endpoint, integrityRequest))
+      if (result.token) {
+        integrityToken = result.token
+        break
+      }
+      // Fixed categories only; never log the response or challenge snapshot.
+      console.warn(`[PO-Token] stage=tv-integrity-response; endpoint=${index === 0 ? 'youtube' : 'google'}; category=${result.category}`)
+    }
+    if (!integrityToken) throw new Error('TV integrity token unavailable')
     stage = 'tv-mint'
-    const token = await execute({ kind: 'tv-session', phase: 'mint', integrityToken: integrity[0], livingRoomId: identity.livingRoomId }, 10000)
+    const token = await execute({ kind: 'tv-session', phase: 'mint', integrityToken, livingRoomId: identity.livingRoomId }, 10000)
     if (typeof token !== 'string' || !token || token.length > 4096) throw new Error('BotGuard returned an empty proof token')
     return { kind: 'tv-session', poToken: token, visitorData: identity.visitorData, livingRoomId: identity.livingRoomId, playerUrl: identity.playerUrl }
   } catch (error) {

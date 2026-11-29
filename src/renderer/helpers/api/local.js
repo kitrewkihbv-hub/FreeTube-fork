@@ -2364,7 +2364,7 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
   let tvStage = 'proof'
   try {
     onProgress('tv')
-    const proof = await withPlaybackTimeout(() => window.ftElectron.generateTvPoToken(), 90000)
+    const proof = await withPlaybackTimeout(() => window.ftElectron.generateTvPoToken(), 105000)
     if (proof?.kind !== 'tv-session') throw new Error('TV proof unavailable')
     const apiFetch = async (input, init = {}) => {
       const abort = new AbortController()
