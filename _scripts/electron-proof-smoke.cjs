@@ -5,6 +5,13 @@ const { writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { generatePoToken, generateTvPoToken } = require('../src/main/poTokenGenerator.js')
 const timer = setTimeout(() => { console.error('Proof window smoke timed out'); app.exit(1) }, 60000)
+// Synthetic data only: expose a fixed Chromium navigation code, never a URL.
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
+    const safeDescription = /^ERR_[A-Z0-9_]+$/.test(description) ? description : 'other'
+    console.error(`Proof smoke navigation: code=${Number.isInteger(code) ? code : 0}; description=${safeDescription}; main=${mainFrame === true}`)
+  })
+})
 app.whenReady().then(async () => {
   const synthetic = `async function x(video,context,att,config,force,visitorFirst,tv){if(tv){if(tv.kind!=="tv-session")throw Error("bad TV mode");if(tv.phase==="snapshot"){if(tv.challenge.bgChallenge.program!=="tv-program"||tv.interpreter!=="synthetic interpreter")throw Error("bad TV challenge");window.tvSnapshot=true;return "snapshot"}if(tv.phase==="mint"&&window.tvSnapshot&&tv.integrityToken==="integrity"&&tv.livingRoomId==="living=")return "tv-proof";throw Error("bad TV binding")}if(video!=="abcdefghijk"||context.client.visitorData!=="smoke-visitor"||att.R.bgChallenge.program!=="smoke-program"||config.EVENT_ID!=="smoke-event"||force!==false||visitorFirst!==true)throw Error("bad binding");return "smoke-proof"};export{x as default};`
   writeFileSync(path.join(__dirname, 'botGuardScript.js'), synthetic)
@@ -34,8 +41,10 @@ app.whenReady().then(async () => {
   }
   const result = await generatePoToken('abcdefghijk', JSON.stringify({ client: { visitorData: 'old-visitor' } }), '{}', '{}')
   if (result.source !== 'smarttube-homepage' || result.poToken !== 'smoke-proof' || result.visitorData !== 'smoke-visitor' || result.webClient.clientVersion !== 'smoke-version') throw Error('proof binding mismatch')
+  console.log('Proof smoke checkpoint: web complete')
   const tvResult = await generateTvPoToken()
   if (tvResult.kind !== 'tv-session' || tvResult.poToken !== 'tv-proof' || tvResult.visitorData !== 'tv-visitor' || tvResult.livingRoomId !== 'living=') throw Error('TV proof binding mismatch')
+  console.log('Proof smoke checkpoint: tv primary complete')
   invalidPrimary = true
   const retryResult = await generateTvPoToken()
   if (!usedAlternate || retryResult.poToken !== 'tv-proof' || retryResult.visitorData !== 'tv-visitor' || retryResult.livingRoomId !== 'living=') throw Error('TV integrity fallback mismatch')
