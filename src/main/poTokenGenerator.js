@@ -251,19 +251,21 @@ async function internalGenerateTvPoToken(proxyUrl) {
     if (interpreterUrl.protocol !== 'https:' || interpreterUrl.hostname !== 'www.google.com' || interpreterUrl.port || interpreterUrl.username || interpreterUrl.password || !interpreterUrl.pathname.startsWith('/js/')) throw new Error('TV challenge interpreter unavailable')
     stage = 'tv-interpreter'
     const interpreter = await getText(interpreterUrl.toString())
-    stage = 'tv-window'
+    stage = 'tv-window-create'
     window = new BrowserWindow({
       show: false,
       width: 1280,
       height: 720,
       webPreferences: { session: theSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false }
     })
+    stage = 'tv-window-setup'
     smartProofContentsId = window.webContents.id
     smartProofIsTv = true
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.webContents.on('will-redirect', event => event.preventDefault())
     const page = 'data:text/html,<meta http-equiv="Content-Security-Policy" content="default-src%20%27none%27%3B%20script-src%20%27unsafe-eval%27%3B%20connect-src%20%27none%27">'
+    stage = 'tv-window-load'
     await boundProofOperation(() => window.loadURL(page), 8000)
     const execute = async (data, timeout) => {
       const args = ['', {}, {}, {}, false, false, data].map(value => JSON.stringify(value)).join(',')
