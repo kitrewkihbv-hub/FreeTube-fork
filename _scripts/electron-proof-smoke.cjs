@@ -28,10 +28,23 @@ app.on('web-contents-created', (_event, contents) => {
   }
 })
 app.whenReady().then(async () => {
-  const synthetic = `async function x(video,context,att,config,force,visitorFirst,tv){if(tv){if(tv.kind!=="tv-session")throw Error("bad TV mode");if(tv.phase==="snapshot"){if(tv.challenge.bgChallenge.program!=="tv-program"||tv.interpreter!=="synthetic interpreter")throw Error("bad TV challenge");if(location.origin!=="https://www.youtube.com"||navigator.userAgent!==${JSON.stringify(TV_PROOF_USER_AGENT)}||document.cookie)throw Error("bad TV origin or isolation");let reached=false;try{await fetch("https://www.youtube.com/blocked");reached=true}catch{}if(reached)throw Error("TV window network not blocked");window.tvSnapshot=true;return "snapshot"}if(tv.phase==="mint"&&window.tvSnapshot&&tv.integrityToken==="integrity"&&tv.livingRoomId==="living=")return "tv-proof";throw Error("bad TV binding")}if(video!=="abcdefghijk"||context.client.visitorData!=="smoke-visitor"||att.R.bgChallenge.program!=="smoke-program"||config.EVENT_ID!=="smoke-event"||force!==false||visitorFirst!==true)throw Error("bad binding");return "smoke-proof"};export{x as default};`
+  const synthetic = `async function x(video,context,att,config,force,visitorFirst,proof){
+    if(location.origin!=="https://www.youtube.com"||document.cookie)throw Error("bad origin or isolation");
+    let reached=false;try{await fetch("https://www.youtube.com/blocked");reached=true}catch{}if(reached)throw Error("proof window network not blocked");
+    if(proof.kind==="tv-session"){
+      if(navigator.userAgent!==${JSON.stringify(TV_PROOF_USER_AGENT)})throw Error("bad TV user agent");
+      if(proof.phase==="snapshot"){if(proof.challenge.bgChallenge.program!=="tv-program"||proof.interpreter!=="synthetic interpreter")throw Error("bad TV challenge");window.tvSnapshot=true;return "snapshot"}
+      if(proof.phase==="mint"&&window.tvSnapshot&&proof.integrityToken==="integrity"&&proof.livingRoomId==="living=")return "tv-proof";
+    }
+    if(proof.kind==="web-homepage"){
+      if(proof.phase==="snapshot"&&proof.challenge.bgChallenge.program==="smoke-program"&&proof.config.EVENT_ID==="smoke-event"&&proof.interpreter==="synthetic interpreter"){window.webSnapshot=true;return "web-snapshot"}
+      if(proof.phase==="mint"&&window.webSnapshot&&proof.integrityToken==="integrity"&&proof.visitor==="smoke-visitor"&&video==="abcdefghijk")return "smoke-proof";
+    }
+    throw Error("bad proof binding")
+  };export{x as default};`
   writeFileSync(path.join(__dirname, 'botGuardScript.js'), synthetic)
   const config = { EVENT_ID: 'smoke-event', INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: 'smoke-version', visitorData: 'smoke-visitor' } } }
-  const att = { R: { bgChallenge: { program: 'smoke-program' } } }
+  const att = { R: { bgChallenge: { program: 'smoke-program', globalName: 'guard', interpreterUrl: { privateDoNotAccessOrElseTrustedResourceUrlWrappedValue: '//www.google.com/js/test' } } } }
   const html = `ytcfg.set(${JSON.stringify(config)});window.ytAtN(${JSON.stringify(att)})`
   const isolated = session.fromPartition('potoken', { cache: false })
   // Report fixed request-filter decisions only. All URLs here are synthetic;
@@ -59,7 +72,7 @@ app.whenReady().then(async () => {
     else if (url.startsWith('https://www.youtube.com/youtubei/v1/att/get?')) text = tvChallenge
     else if (url === 'https://www.google.com/js/test') text = 'synthetic interpreter'
     else if (url === 'https://www.youtube.com/api/jnn/v1/GenerateIT' || url === 'https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/GenerateIT') {
-      if (opts.body !== '["tv-key","snapshot"]') throw Error('bad TV integrity binding')
+      if (opts.body !== '["tv-key","snapshot"]' && opts.body !== '["O43z0dpjhgX20SCx4KAo","web-snapshot"]') throw Error('bad integrity binding')
       if (url.startsWith('https://jnn-pa.googleapis.com/')) usedAlternate = true
       text = invalidPrimary && !usedAlternate ? '[null]' : '["integrity"]'
     } else throw Error('unexpected synthetic request')

@@ -18,6 +18,42 @@ import { WebPoMinter } from 'bgutils-js/webpo'
 export default async function (videoId, context, initialAttestationData, ytConfig, forceNewChallenge = false, mintVisitorFirst = false, tvSession = undefined) {
   let poStage = 'attestation'
   try {
+    // The isolated Web homepage challenge also has no network access. The
+    // main process supplies its paired config and performs GenerateIT, avoiding
+    // cross-origin preflight from an opaque data document.
+    if (tvSession?.kind === 'web-homepage') {
+      if (tvSession.phase === 'snapshot') {
+        window.__ftWebProofSignal = undefined
+        const bg = tvSession.challenge?.bgChallenge
+        if (!bg || typeof bg.program !== 'string' || typeof bg.globalName !== 'string' ||
+          typeof tvSession.interpreter !== 'string' || !tvSession.interpreter || !tvSession.config) throw new Error('Invalid Web challenge')
+        poStage = 'interpreter-execute'
+        window.yt = { config_: tvSession.config }
+        // eslint-disable-next-line no-new-func
+        new Function(tvSession.interpreter)()
+        poStage = 'botguard-create'
+        const guard = await BotGuardClient.create({ program: bg.program, globalName: bg.globalName, globalObject: window })
+        const signal = []
+        poStage = 'botguard-snapshot'
+        const snapshot = await guard.snapshot({ webPoSignalOutput: signal }, 10_000)
+        if (typeof snapshot !== 'string' || !snapshot || typeof signal[0] !== 'function') throw new Error('Invalid Web challenge snapshot')
+        window.__ftWebProofSignal = signal
+        return snapshot
+      }
+      if (tvSession.phase === 'mint') {
+        if (typeof tvSession.integrityToken !== 'string' || !tvSession.integrityToken ||
+          typeof tvSession.visitor !== 'string' || !tvSession.visitor || !Array.isArray(window.__ftWebProofSignal)) throw new Error('Invalid Web proof configuration')
+        poStage = 'webpo-mint'
+        const minter = await WebPoMinter.create({ integrityToken: tvSession.integrityToken }, window.__ftWebProofSignal)
+        const visitorToken = await minter.mintAsWebsafeString(tvSession.visitor)
+        if (typeof visitorToken !== 'string' || !visitorToken) throw new Error('BotGuard returned an empty visitor proof token')
+        const token = await minter.mintAsWebsafeString(videoId)
+        window.__ftWebProofSignal = undefined
+        if (typeof token !== 'string' || !token) throw new Error('BotGuard returned an empty proof token')
+        return token
+      }
+      throw new Error('Invalid Web proof configuration')
+    }
     // The TV challenge renderer has no network access. The main process
     // supplies the validated challenge/interpreter and makes GenerateIT after
     // snapshot; the second call mints for the paired living-room ID.

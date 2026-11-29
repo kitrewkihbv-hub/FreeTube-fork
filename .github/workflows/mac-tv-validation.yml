@@ -1,4 +1,4 @@
-# Offline macOS validation of proof windows and playback after TV attestation alignment; no live YouTube credentials.
+# Offline macOS validation of isolated Web/TV proof windows and synthetic playback; no live YouTube credentials.
 name: Mac TV Playback Validation
 on:
   push:

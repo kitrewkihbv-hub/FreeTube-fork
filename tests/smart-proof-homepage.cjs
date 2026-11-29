@@ -18,26 +18,52 @@ async function testMintSequence() {
   const bad = structuredClone(attestation); bad.R.bgChallenge.interpreterUrl.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue = 'https://www.google.com.evil.test/js/test'
   await assert.rejects(ctx.run('video123456', config.INNERTUBE_CONTEXT, bad, config, false, true), /Unexpected interpreter host/)
 }
+async function testSplitWebMint() {
+  const source = fs.readFileSync('src/botGuardScript.js', 'utf8').replace(/^import .*$/gm, '').replace('export default async function (', 'async function run(')
+  const minted = [], signalFunction = () => {}
+  const ctx = vm.createContext({ window: {}, URL, BotGuardClient: { create: async options => { assert.equal(options.program, 'program-home'); return { snapshot: async ({ webPoSignalOutput }) => { webPoSignalOutput.push(signalFunction); return 'snapshot' } } } }, WebPoMinter: { create: async (value, signal) => { assert.equal(value.integrityToken, 'integrity'); assert.equal(signal[0], signalFunction); return { mintAsWebsafeString: async value => { minted.push(value); return 'proof-' + value } } } }, fetch: () => { throw Error('isolated renderer must not fetch') } })
+  vm.runInContext(source, ctx)
+  const challenge = attestation.R
+  const snapshot = await ctx.run('video123456', {}, {}, {}, false, false, { kind: 'web-homepage', phase: 'snapshot', challenge, interpreter: 'window.loaded = true', config })
+  assert.equal(snapshot, 'snapshot'); assert.equal(ctx.window.yt.config_.EVENT_ID, 'paired-event')
+  const token = await ctx.run('video123456', {}, {}, {}, false, false, { kind: 'web-homepage', phase: 'mint', integrityToken: 'integrity', visitor: 'visitor-home' })
+  assert.equal(token, 'proof-video123456'); assert.deepEqual(minted, ['visitor-home', 'video123456']); assert.equal(ctx.window.__ftWebProofSignal, undefined)
+  ctx.BotGuardClient.create = async () => ({ snapshot: async () => 'missing-signal' })
+  await assert.rejects(ctx.run('video123456', {}, {}, {}, false, false, { kind: 'web-homepage', phase: 'snapshot', challenge, interpreter: 'window.loaded = true', config }), /snapshot/)
+}
 async function testMainAttempt() {
   const source = fs.readFileSync('src/main/poTokenGenerator.js', 'utf8')
   const a = source.indexOf('async function trySmartHomepageProof('), b = source.indexOf('\n/**', a)
   assert.ok(a >= 0 && b > a)
-  const events = [], logs = []
-  let requestedScript
+  const events = [], logs = [], scripts = []
+  let malformedIntegrity = false
   class BrowserWindow {
-    constructor(options) { events.push('window'); assert.equal(options.show, false); assert.equal(options.webPreferences.sandbox, true); assert.equal(options.webPreferences.nodeIntegration, false); assert.equal(options.webPreferences.session, session); this.webContents = { id: 42, setWindowOpenHandler: fn => assert.equal(fn().action, 'deny'), on() {}, executeJavaScript: async script => { requestedScript = script; events.push('mint'); return 'content-proof' } } }
-    async loadURL(url) { assert.ok(url.startsWith('data:text/html,')); events.push('load') }
+    constructor(options) { events.push('window'); assert.equal(options.show, false); assert.equal(options.webPreferences.sandbox, true); assert.equal(options.webPreferences.nodeIntegration, false); assert.equal(options.webPreferences.session, session); this.webContents = { id: 42, setWindowOpenHandler: fn => assert.equal(fn().action, 'deny'), on() {}, executeJavaScript: async script => { if (script === 'location.origin') return 'https://www.youtube.com'; scripts.push(script); events.push('execute'); return scripts.length % 2 ? 'snapshot' : 'content-proof' } } }
+    async loadURL(url, options) { assert.equal(url, 'data:text/html,static'); assert.equal(options.baseURLForDataURL, 'https://www.youtube.com/'); events.push('load') }
     isDestroyed() { return false }
     destroy() { events.push('destroy') }
   }
-  const session = { fetch: async (url, options) => { assert.equal(url, 'https://www.youtube.com/'); assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); events.push('fetch'); return { ok: true, text: async () => html } } }
-  const ctx = vm.createContext({ BrowserWindow, AbortController, theSession: session, cachedScript: 'return [FT_PARAMS]', smartProofContentsId: undefined, parseSmartProofHomepage, parseLooseJSON: JSON.parse, boundProofOperation: async work => work(), formatPoFailure, console: { warn: value => logs.push(value) } })
+  const session = { fetch: async (url, options) => {
+    assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error'); assert.equal(options.bypassCustomProtocolHandlers, true)
+    events.push(url === 'https://www.youtube.com/' ? 'homepage' : url === 'https://www.google.com/js/test' ? 'interpreter' : 'integrity')
+    if (url === 'https://www.youtube.com/') return { ok: true, text: async () => html }
+    if (url === 'https://www.google.com/js/test') return { ok: true, text: async () => 'interpreter-code' }
+    assert.equal(url, 'https://www.youtube.com/api/jnn/v1/GenerateIT')
+    assert.deepEqual(JSON.parse(options.body), ['O43z0dpjhgX20SCx4KAo', 'snapshot'])
+    assert.equal(options.headers['x-goog-api-key'], 'public-key')
+    return { ok: true, text: async () => malformedIntegrity ? '[null]' : '["integrity"]' }
+  } }
+  const { parseTvIntegrity, TV_INTEGRITY_ENDPOINTS } = require('../src/main/tvIntegrity.cjs')
+  const ctx = vm.createContext({ BrowserWindow, AbortController, URL, theSession: session, cachedScript: 'return [FT_PARAMS]', smartProofContentsId: undefined, smartProofIsTv: false, TV_PROOF_PAGE_URL: 'data:text/html,static', TV_PROOF_BASE_URL: 'https://www.youtube.com/', TV_PROOF_USER_AGENT: 'ua', TV_INTEGRITY_ENDPOINTS, parseTvIntegrity, GOOG_API_KEY: 'public-key', parseSmartProofHomepage, parseLooseJSON: JSON.parse, boundProofOperation: async work => work(), formatPoFailure, console: { warn: value => logs.push(value) } })
   vm.runInContext(source.slice(a, b), ctx)
   const result = await ctx.trySmartHomepageProof('video123456')
   assert.equal(result.poToken, 'content-proof'); assert.equal(result.visitorData, 'visitor-home'); assert.equal(result.webClient.clientVersion, 'home-version'); assert.equal(result.source, 'smarttube-homepage')
-  assert.ok(requestedScript.includes('"paired-event"')); assert.ok(requestedScript.includes('"program-home"')); assert.ok(requestedScript.includes(',false,true'))
-  assert.deepEqual(events, ['fetch', 'window', 'load', 'mint', 'destroy'])
-  assert.equal(ctx.smartProofContentsId, undefined); assert.doesNotMatch(logs.join('\n'), /visitor-home|content-proof/)
+  assert.ok(scripts[0].includes('"paired-event"')); assert.ok(scripts[0].includes('"program-home"')); assert.ok(scripts[0].includes('"snapshot"')); assert.ok(scripts[1].includes('"mint"'))
+  assert.deepEqual(events, ['homepage', 'interpreter', 'window', 'load', 'execute', 'integrity', 'execute', 'destroy'])
+  assert.equal(ctx.smartProofContentsId, undefined); assert.equal(ctx.smartProofIsTv, false); assert.doesNotMatch(logs.join('\n'), /visitor-home|content-proof/)
+  malformedIntegrity = true
+  assert.equal(await ctx.trySmartHomepageProof('video123456'), null)
+  assert.match(logs.join('\n'), /stage=smart-integrity-response; category=null-token/)
   session.fetch = async () => ({ ok: true, text: async () => 'missing challenge' })
   assert.equal(await ctx.trySmartHomepageProof('video123456'), null)
   assert.match(logs.join('\n'), /stage=smart-homepage/)
@@ -85,6 +111,6 @@ async function testChallengeNetworkPolicy() {
   assert.doesNotMatch(failedDataUrl, /secret|data:text/)
   const diagnostic = formatPoFailure('smart-window', new Error('ERR_ABORTED (-3) loading https://private.example/?token=secret'))
   assert.match(diagnostic, /category=navigation aborted/); assert.doesNotMatch(diagnostic, /private\.example|token=secret/)
-  await testMintSequence(); await testMainAttempt(); await testChallengeNetworkPolicy()
+  await testMintSequence(); await testSplitWebMint(); await testMainAttempt(); await testChallengeNetworkPolicy()
   console.log('In-app paired homepage and visitor-first Web proof tests passed')
 })().catch(error => { console.error(error); process.exitCode = 1 })

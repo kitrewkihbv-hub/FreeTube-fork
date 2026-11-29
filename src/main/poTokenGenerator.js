@@ -352,17 +352,27 @@ async function trySmartHomepageProof(videoId) {
   let proofWindow
   let stage = 'smart-homepage'
   try {
-    const html = await boundProofOperation(async () => {
-      const response = await theSession.fetch('https://www.youtube.com/', {
+    const getText = async (url, options = {}) => boundProofOperation(async () => {
+      const response = await theSession.fetch(url, {
+        ...options,
         credentials: 'omit',
         redirect: 'error',
         signal: abort.signal,
-        headers: { 'Accept-Language': 'en-US' }
+        bypassCustomProtocolHandlers: true
       })
-      if (!response.ok) throw new Error(`Homepage request failed with status ${response.status}`)
-      return response.text()
+      if (!response.ok) throw new Error(`Web proof request failed with status ${response.status}`)
+      const text = await response.text()
+      if (text.length > 5_000_000) throw new Error('Web challenge unavailable')
+      return text
     }, 10000)
+    const html = await getText('https://www.youtube.com/', { headers: { 'Accept-Language': 'en-US' } })
     const { config, attestation, context, visitor } = parseSmartProofHomepage(html, parseLooseJSON)
+    const rawUrl = attestation?.R?.bgChallenge?.interpreterUrl?.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue
+    if (typeof rawUrl !== 'string') throw new Error('Web challenge interpreter unavailable')
+    const interpreterUrl = new URL(rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl)
+    if (interpreterUrl.protocol !== 'https:' || interpreterUrl.hostname !== 'www.google.com' || interpreterUrl.port || interpreterUrl.username || interpreterUrl.password || !interpreterUrl.pathname.startsWith('/js/')) throw new Error('Web challenge interpreter unavailable')
+    stage = 'smart-interpreter'
+    const interpreter = await getText(interpreterUrl.toString())
     stage = 'smart-window'
     proofWindow = new BrowserWindow({
       show: false,
@@ -370,31 +380,52 @@ async function trySmartHomepageProof(videoId) {
       height: 720,
       webPreferences: { session: theSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false }
     })
+    // The same strict, network-free policy and YouTube base origin used for
+    // TV: no account partition, credentials, IPC or renderer network access.
     smartProofContentsId = proofWindow.webContents.id
+    smartProofIsTv = true
     proofWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     proofWindow.webContents.on('will-navigate', event => event.preventDefault())
     proofWindow.webContents.on('will-redirect', event => event.preventDefault())
-    const page = 'data:text/html,<meta http-equiv="Content-Security-Policy" content="default-src%20%27none%27%3B%20script-src%20%27unsafe-eval%27%3B%20connect-src%20https://www.youtube.com%20https://www.google.com">'
     try {
-      await boundProofOperation(() => proofWindow.loadURL(page), 8000)
+      await boundProofOperation(() => proofWindow.loadURL(TV_PROOF_PAGE_URL, { baseURLForDataURL: TV_PROOF_BASE_URL }), 8000)
+      const origin = await boundProofOperation(() => proofWindow.webContents.executeJavaScript('location.origin'), 4000)
+      if (origin !== 'https://www.youtube.com') throw new Error('Web proof origin unavailable')
     } catch (error) {
       const knownCodes = ['ERR_FAILED', 'ERR_ABORTED', 'ERR_BLOCKED_BY_CLIENT', 'ERR_BLOCKED_BY_RESPONSE', 'ERR_INVALID_RESPONSE', 'ERR_UNKNOWN_URL_SCHEME']
       const code = String(error?.message || '').match(/\bERR_[A-Z_]+\b/)?.[0]
       console.warn(`[PO-Token] stage=smart-window-load-detail; code=${knownCodes.includes(code) ? code : 'other'}`)
       throw error
     }
-    stage = 'smart-challenge'
-    const args = [videoId, context, attestation, config, false, true].map(value => JSON.stringify(value)).join(',')
-    const script = cachedScript.replace('FT_PARAMS', () => args)
-    const wrapped = `(async () => { try { ${script} } catch (error) { return { __ftError: true, message: String(error?.message || ''), stack: String(error?.stack || ''), stage: String(error?.poStage || '') } } })()`
-    const token = await boundProofOperation(() => proofWindow.webContents.executeJavaScript(wrapped), 20000)
-    if (token?.__ftError) {
-      const error = new Error(token.message)
-      error.stack = token.stack
-      error.poStage = token.stage
-      throw error
+    const execute = async (data, timeout) => {
+      const args = [videoId, {}, {}, {}, false, false, data].map(value => JSON.stringify(value)).join(',')
+      const script = cachedScript.replace('FT_PARAMS', () => args)
+      const wrapped = `(async () => { try { ${script} } catch (error) { return { __ftError: true, message: String(error?.message || ''), stack: String(error?.stack || ''), stage: String(error?.poStage || '') } } })()`
+      const result = await boundProofOperation(() => proofWindow.webContents.executeJavaScript(wrapped), timeout)
+      if (result?.__ftError) {
+        const error = new Error(result.message)
+        error.stack = result.stack
+        error.poStage = result.stage
+        throw error
+      }
+      return result
     }
-    if (typeof token !== 'string' || !token) throw new Error('BotGuard returned an empty proof token')
+    stage = 'smart-snapshot'
+    const snapshot = await execute({ kind: 'web-homepage', phase: 'snapshot', challenge: attestation.R, interpreter, config }, 15000)
+    if (typeof snapshot !== 'string' || !snapshot || snapshot.length > 1_000_000) throw new Error('Web challenge snapshot unavailable')
+    stage = 'smart-integrity'
+    const parsed = parseTvIntegrity(await getText(TV_INTEGRITY_ENDPOINTS[0], {
+      method: 'POST',
+      headers: { 'content-type': 'application/json+protobuf', 'x-goog-api-key': GOOG_API_KEY, 'x-user-agent': 'grpc-web-javascript/0.1', Accept: 'application/json', 'User-Agent': TV_PROOF_USER_AGENT },
+      body: JSON.stringify(['O43z0dpjhgX20SCx4KAo', snapshot])
+    }))
+    if (!parsed.token) {
+      console.warn(`[PO-Token] stage=smart-integrity-response; category=${parsed.category}`)
+      throw new Error('Web integrity token unavailable')
+    }
+    stage = 'smart-mint'
+    const token = await execute({ kind: 'web-homepage', phase: 'mint', integrityToken: parsed.token, visitor }, 10000)
+    if (typeof token !== 'string' || !token || token.length > 4096) throw new Error('BotGuard returned an empty proof token')
     return { poToken: token, visitorData: visitor, webClient: context.client, source: 'smarttube-homepage' }
   } catch (error) {
     console.warn(formatPoFailure(stage, error))
@@ -403,6 +434,7 @@ async function trySmartHomepageProof(videoId) {
     abort.abort()
     if (proofWindow && !proofWindow.isDestroyed()) proofWindow.destroy()
     smartProofContentsId = undefined
+    smartProofIsTv = false
   }
 }
 
