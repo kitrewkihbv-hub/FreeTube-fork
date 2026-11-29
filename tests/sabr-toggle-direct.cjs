@@ -82,7 +82,7 @@ async function testWatchSelection() {
   const start = source.indexOf('          if (result.streaming_data?.adaptive_formats.length > 0) {')
   const end = source.indexOf('\n        }\n\n        if (this.activeFormat', start)
   assert.ok(start >= 0 && end > start)
-  const code = `async function choose(enableSabr, tryDirectRecovery, result, videoInfo, storyboard) { const poToken = 'proof', clientInfo = {}; ${source.slice(start, end)}}`
+  const code = `async function choose(enableSabr, tryDirectRecovery, result, videoInfo, storyboard) { const poToken = 'proof', clientInfo = {}, isCurrent = () => true, onProgress = () => {}; ${source.slice(start, end)}}`
   const ctx = vm.createContext({ isGoogleVideoDirect, hasDirectDashPair, MANIFEST_TYPE_DASH: 'dash', MANIFEST_TYPE_SABR: 'sabr', console: { warn() {} }, window: { innerWidth: 1000 } })
   vm.runInContext(code, ctx)
   const parsed = (audio, override = {}) => ({ has_audio: audio, has_video: !audio, url, init_range: {}, index_range: {}, ...override })
@@ -106,7 +106,7 @@ async function testWatchSelection() {
   const settings = fs.readFileSync('src/renderer/store/modules/settings.js', 'utf8')
   const ui = fs.readFileSync('src/renderer/components/PlayerSettings/PlayerSettings.vue', 'utf8')
   assert.match(settings, /enableSabr: true/); assert.match(ui, /store\.dispatch\('updateEnableSabr', value\)/)
-  assert.match(source, /getLocalVideoInfo\(requestedVideoId, \{ playerFallbackStage, enableSabr: this\.enableSabr, smartPlayback: true \}\)/)
+  assert.match(source, /getLocalVideoInfo\(requestedVideoId, \{ playerFallbackStage, enableSabr: this\.enableSabr, smartPlayback: true, onProgress \}\)/)
   const filterPos = source.indexOf('format_filter: directOnly')
   assert.ok(filterPos > 0); assert.match(source.slice(filterPos, filterPos + 220), /isGoogleVideoDirect/)
 }

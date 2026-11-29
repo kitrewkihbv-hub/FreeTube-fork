@@ -75,11 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 44 changes playback inside MacTube, not a separate companion app. For ordinary videos the local watch page tries anonymous TV, visionOS, iOS and Android VR clients for direct indexed or progressive streams, while fetching the normal watch-page details with an anonymous Web session. This is inspired by SmartTube's multi-client selection, not a port of SmartTube or a complete implementation of its TV proof, account playback, SABR or live player. For live, unsupported, or unavailable sources it can fall back to the previous Web/SABR path; the SABR switch controls that fallback. YouTube may reject every source or later return a media 403.
+          Experimental Build 45 addresses full-page watch loading after playback recovery. When YouTube returns no streaming data, the watch page now exits its loader and displays an error instead of remaining on the spinner. Invidious fallback requests and manifest construction are bounded to 20 seconds each, and navigation during an in-progress reload is queued so it cannot strand an old loading state. The local player request retains its 90-second timeout. While loading, fixed labels show which source or stage is being attempted without revealing video URLs, tokens, visitor IDs or account data.
 
-          The Google account, feeds and settings remain in MacTube. Direct player requests are anonymous and do not send account credentials; account-only videos may not work through them. Optional watch reporting continues separately through the existing authenticated account session when YouTube returns suitable tracking URLs, but reporting is not guaranteed. When direct DASH provides an original audio track marked as main, the player selects it at initial load and leaves the audio track menu available. Original-track metadata can be missing or ambiguous. Neither the user's video nor the 0:59 issue has been tested live.
+          Build 45 retains the experimental Build 44 playback selection inside MacTube: it tries anonymous TV, visionOS, iOS and Android VR clients for direct playback, then the previous Web/SABR path when needed. This is inspired by SmartTube's multi-client approach, not a port of SmartTube or its TV proof system. The existing account and interface remain; direct player requests do not use account credentials, so account-only videos may not work. Optional account watch reporting remains best-effort.
 
-          Player selection and initial watch loading now have time limits; the earlier Web proof generator also bounds its page-visitor read. These changes do not establish the cause of the five-minute spinner or guarantee playback. The previous proof pairing and redacted diagnostics remain on the fallback path. The actual Mac app, YouTube account and video playback were not tested live on a Mac.
+          The cause of a video playing for a few seconds before reloading is not established, and this build does not claim to fix the initial media failure or the earlier 0:59 freeze. Original audio is preferred only when track metadata identifies it. Offline tests exercised the no-formats branch, fallback timeout and navigation race; real Mac playback, the reported video and Google account behavior were not tested live.
 
           The macOS Übersicht title file at /tmp/mactube_np.txt now has a fourth thumbnail URL field and is updated on in-page navigation. PLAYING means the window has a nonempty page title, not necessarily that media is playing. Page titles can be recorded outside Music. Opening the thumbnail URL contacts YouTube. The file is removed on window close or quit when possible.
 
@@ -93,7 +93,7 @@ jobs:
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-44 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-44)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-45 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-45)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -113,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-44 --pattern '*.zip' --dir assets
+          gh release download mac-build-45 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -141,4 +141,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-44 --draft=false
+        run: gh release edit mac-build-45 --draft=false

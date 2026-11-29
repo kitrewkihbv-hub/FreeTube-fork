@@ -84,6 +84,7 @@ export default defineComponent({
     'ft-age-restricted': FtAgeRestricted
   },
   beforeRouteLeave: async function (to, from, next) {
+    this.watchLoadGeneration++
     this.widgetControlsActive = false
     this.stopLocalWidgetControls?.()
     if (process.env.IS_ELECTRON) window.ftElectron.updateLocalPlayerState(null)
@@ -112,6 +113,9 @@ export default defineComponent({
       startNextVideoInFullwindow: false,
       startNextVideoInPip: false,
       isLoading: true,
+      watchLoadGeneration: 0,
+      watchLoadingMessage: '',
+      pendingRouteReload: false,
       firstLoad: true,
       useTheatreMode: false,
       videoPlayerLoaded: false,
@@ -383,6 +387,11 @@ export default defineComponent({
         this.sabrResumeVideoId = null
       }
       this.syncLocalPlayerState()
+      if (this.isReloadingView) {
+        this.watchLoadGeneration++
+        this.pendingRouteReload = true
+        return
+      }
       await this.reloadView()
     },
     userPlaylistsReady() {
@@ -474,10 +483,16 @@ export default defineComponent({
         }
       } finally {
         this.isReloadingView = false
+        if (this.pendingRouteReload) {
+          this.pendingRouteReload = false
+          await this.reloadView()
+        }
       }
     },
 
     resetVideoState: function () {
+      this.watchLoadGeneration++
+      this.watchLoadingMessage = ''
       this.accountWatchTracker = null
       this.musicPlaying = false
       this.musicCurrentTime = 0
@@ -601,13 +616,31 @@ export default defineComponent({
       }
 
       const requestedVideoId = this.videoId
+      const generation = ++this.watchLoadGeneration
+      const isCurrent = () => this.watchLoadGeneration === generation && this.videoId === requestedVideoId && this.$route.params.id === requestedVideoId
+      const onProgress = stage => {
+        // Fixed local strings only: never show player URLs or proof tokens.
+        const labels = {
+          player: () => this.t('Video.Loading player script'),
+          tv: () => this.t('Video.Loading TV source'),
+          visionos: () => this.t('Video.Loading visionOS source'),
+          ios: () => this.t('Video.Loading iOS source'),
+          'android-vr': () => this.t('Video.Loading VR source'),
+          details: () => this.t('Video.Loading video details'),
+          formats: () => this.t('Video.Loading formats'),
+          web: () => this.t('Video.Loading web fallback'),
+          manifest: () => this.t('Video.Loading manifest'),
+        }
+        if (Object.hasOwn(labels, stage) && isCurrent() && this.isLoading) this.watchLoadingMessage = labels[stage]()
+      }
+      onProgress('player')
       try {
         // Settings changes apply on the next video/player reload, not mid-stream.
         const videoInfo = await withPlaybackTimeout(
-          () => getLocalVideoInfo(requestedVideoId, { playerFallbackStage, enableSabr: this.enableSabr, smartPlayback: true }),
+          () => getLocalVideoInfo(requestedVideoId, { playerFallbackStage, enableSabr: this.enableSabr, smartPlayback: true, onProgress }),
           90000
         )
-        if (this.videoId !== requestedVideoId || this.$route.params.id !== requestedVideoId) return
+        if (!isCurrent()) return
         const enableSabr = videoInfo.smartDirect ? false : this.enableSabr
         this.smartDirect = !!videoInfo.smartDirect
         this.smartNextStage = videoInfo.smartNextStage ?? 0
@@ -989,12 +1022,11 @@ export default defineComponent({
               this.updateTitle()
               return
             }
-            // video might be region locked or something else. This leads to no formats being available
-            showToast(
-              this.t('This video is unavailable because of missing formats. This can happen due to country unavailability.'),
-              7000
-            )
-            this.handleVideoEnded()
+            // Do not leave the full-page loader running when no formats were
+            // returned, or silently skip a video while recovery is failing.
+            this.errorMessage = this.t('Video.Playback formats unavailable')
+            this.isLoading = false
+            this.updateTitle()
             return
           }
 
@@ -1025,10 +1057,13 @@ export default defineComponent({
               isGoogleVideoDirect({ url: format.url, signatureCipher: format.signature_cipher, cipher: format.cipher }))
             if ((!enableSabr || tryDirectRecovery) && hasDirectDashPair(directFormats)) {
               try {
+                onProgress('manifest')
                 directManifest = await this.createLocalDashManifest(result, false, true)
+                if (!isCurrent()) return
               } catch {
                 console.warn('SABR: direct DASH recovery was unavailable.')
               }
+              if (!isCurrent()) return
             }
             if (directManifest) {
               if (enableSabr) console.warn('SABR: trying direct DASH recovery.')
@@ -1069,7 +1104,10 @@ export default defineComponent({
               result.streaming_data.adaptive_formats[0]?.signature_cipher ||
               result.streaming_data.adaptive_formats[0]?.cipher
             ) {
-              this.manifestSrc = await this.createLocalDashManifest(result)
+              onProgress('manifest')
+              const manifest = await this.createLocalDashManifest(result)
+              if (!isCurrent()) return
+              this.manifestSrc = manifest
               this.manifestMimeType = MANIFEST_TYPE_DASH
             } else {
               this.manifestSrc = null
@@ -1096,7 +1134,7 @@ export default defineComponent({
         this.isLoading = false
         this.updateTitle()
       } catch (err) {
-        if (this.videoId !== requestedVideoId || this.$route.params.id !== requestedVideoId) return
+        if (!isCurrent()) return
         console.error(err)
         if (this.backendPreference === 'local' && this.backendFallback && !err.toString().includes('private') && !err.toString().includes('unavailable')) {
           const errorMessage = this.t('Local API Error (Click to copy)')
@@ -1121,8 +1159,13 @@ export default defineComponent({
         this.isLoading = true
       }
 
-      invidiousGetVideoInformation(this.videoId)
+      const requestedVideoId = this.videoId
+      const generation = ++this.watchLoadGeneration
+      const isCurrent = () => this.watchLoadGeneration === generation && this.videoId === requestedVideoId && this.$route.params.id === requestedVideoId
+      this.watchLoadingMessage = this.t('Video.Loading Invidious fallback')
+      return withPlaybackTimeout(() => invidiousGetVideoInformation(requestedVideoId), 20000)
         .then(async result => {
+          if (!isCurrent()) return
           if (result.error) {
             throw new Error(result.error)
           }
@@ -1281,7 +1324,10 @@ export default defineComponent({
               })
               ?.projectionType ?? null
 
-            this.manifestSrc = await this.createInvidiousDashManifest(result)
+            this.watchLoadingMessage = this.t('Video.Loading manifest')
+            const manifest = await withPlaybackTimeout(() => this.createInvidiousDashManifest(result), 20000)
+            if (!isCurrent()) return
+            this.manifestSrc = manifest
             this.manifestMimeType = MANIFEST_TYPE_DASH
           }
 
@@ -1290,6 +1336,7 @@ export default defineComponent({
           this.isLoading = false
         })
         .catch(err => {
+          if (!isCurrent()) return
           console.error(err)
           if (process.env.SUPPORTS_LOCAL_API && this.backendPreference === 'invidious' && this.backendFallback) {
             const errorMessage = this.t('Invidious API Error (Click to copy)')

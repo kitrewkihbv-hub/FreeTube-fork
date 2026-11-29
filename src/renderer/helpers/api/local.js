@@ -2352,7 +2352,8 @@ function createWatchNextRequestBody(videoId) {
  * fetched separately using a Web session; account tokens are never sent to the
  * anonymous player clients. A player response alone does not prove playback.
  */
-async function getSmartTubeDirectInfo(id, start) {
+async function getSmartTubeDirectInfo(id, start, onProgress = () => {}) {
+  onProgress('player')
   const apiFetch = async (input, init = {}) => {
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), 8000)
@@ -2369,6 +2370,7 @@ async function getSmartTubeDirectInfo(id, start) {
     'android-vr': { type: ClientType.ANDROID_VR, override: 'ANDROID_VR', ua: Constants.CLIENTS.ANDROID_VR.USER_AGENT }
   }
   const chosen = await selectSmartClient(id, start, async kind => {
+    onProgress(kind)
     const spec = specs[kind]
     const innertube = await createInnertube({ clientType: spec.type, userAgent: spec.ua, fetchFunc: apiFetch })
     innertube.session.player = player
@@ -2377,6 +2379,7 @@ async function getSmartTubeDirectInfo(id, start) {
   })
   if (!chosen) return null
   // /next supplies the full MacTube watch UI, not just a bare player.
+  onProgress('details')
   const web = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.WEB, fetchFunc: apiFetch }), 8000)
   web.session.player = player
   const next = await withPlaybackTimeout(() => web.session.actions.execute('/next', createWatchNextRequestBody(id)), 8000)
@@ -2385,6 +2388,7 @@ async function getSmartTubeDirectInfo(id, start) {
   // The watch view needs these nodes. If YouTube returns an incomplete Web
   // response, leave the old path in charge rather than crashing the UI.
   if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) return null
+  onProgress('formats')
   await withPlaybackTimeout(() => decipherFormats(info.streaming_data.formats, player), 8000)
   const accountGeneration = accountSessionGeneration
   let accountClient = null
@@ -2425,15 +2429,16 @@ async function getSmartTubeDirectInfo(id, start) {
  *   adEndTimeUnixMs: number
  * }>}
  */
-export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true, smartPlayback = false } = {}) {
+export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true, smartPlayback = false, onProgress = () => {} } = {}) {
   if (smartPlayback && process.env.IS_ELECTRON) {
     try {
-      const direct = await getSmartTubeDirectInfo(id, playerFallbackStage)
+      const direct = await getSmartTubeDirectInfo(id, playerFallbackStage, onProgress)
       if (direct) return direct
     } catch {
       console.warn('Direct playback selection was unavailable; trying the existing Web player.')
     }
   }
+  onProgress('web')
   let responseTime
   let totalAdTimeMilliseconds = 0
   const challengeState = { visitor: undefined }

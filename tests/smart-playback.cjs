@@ -64,7 +64,9 @@ async function testRealClientWiring() {
     extractLocalContentDisclosures: () => null, createYouTubeWatchTracker: () => { throw Error('account must not be used') }
   })
   vm.runInContext(source.slice(a, b), ctx)
-  const result = await ctx.getSmartTubeDirectInfo(id, 0)
+  const progress = []
+  const result = await ctx.getSmartTubeDirectInfo(id, 0, stage => progress.push(stage))
+  assert.deepEqual(progress, ['player', 'tv', 'details', 'formats'])
   assert.equal(result.smartDirect, true); assert.equal(result.selectedPlayer, 'tv'); assert.equal(result.smartNextStage, 1)
   assert.equal(result.info.actions, sessions[1].actions, 'metadata uses Web actions')
   assert.equal(sessions[1].player, sessions[0].player, 'DASH uses the matching decipher player')

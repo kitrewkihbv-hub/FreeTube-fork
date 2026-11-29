@@ -11,6 +11,7 @@
     <ft-loader
       v-if="isLoading"
       :fullscreen="true"
+      :message="watchLoadingMessage"
     />
     <div
       v-if="(isFamilyFriendly || !showFamilyFriendlyOnly)"
