@@ -8,10 +8,21 @@ const { TV_PROOF_USER_AGENT } = require('../src/main/tvProofOrigin.cjs')
 const timer = setTimeout(() => { console.error('Proof window smoke timed out'); app.exit(1) }, 60000)
 // Synthetic data only: expose a fixed Chromium navigation code, never a URL.
 app.on('web-contents-created', (_event, contents) => {
-  contents.on('did-fail-load', (_event, code, description, _url, mainFrame) => {
-    const safeDescription = /^ERR_[A-Z0-9_]+$/.test(description) ? description : 'other'
-    console.error(`Proof smoke navigation: code=${Number.isInteger(code) ? code : 0}; description=${safeDescription}; main=${mainFrame === true}`)
+  contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    console.log(`Proof smoke lifecycle: start; in-place=${inPlace === true}; main=${mainFrame === true}`)
   })
+  contents.on('will-navigate', () => console.log('Proof smoke lifecycle: will-navigate'))
+  contents.on('did-finish-load', () => console.log('Proof smoke lifecycle: finish'))
+  contents.on('render-process-gone', (_event, details) => {
+    const reasons = ['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']
+    console.error(`Proof smoke lifecycle: process-gone; reason=${reasons.includes(details.reason) ? details.reason : 'other'}`)
+  })
+  for (const event of ['did-fail-load', 'did-fail-provisional-load']) {
+    contents.on(event, (_event, code, description, _url, mainFrame) => {
+      const safeDescription = /^ERR_[A-Z0-9_]+$/.test(description) ? description : 'other'
+      console.error(`Proof smoke navigation: code=${Number.isInteger(code) ? code : 0}; description=${safeDescription}; main=${mainFrame === true}`)
+    })
+  }
 })
 app.whenReady().then(async () => {
   const synthetic = `async function x(video,context,att,config,force,visitorFirst,tv){if(tv){if(tv.kind!=="tv-session")throw Error("bad TV mode");if(tv.phase==="snapshot"){if(tv.challenge.bgChallenge.program!=="tv-program"||tv.interpreter!=="synthetic interpreter")throw Error("bad TV challenge");if(location.origin!=="https://www.youtube.com"||navigator.userAgent!==${JSON.stringify(TV_PROOF_USER_AGENT)}||document.cookie)throw Error("bad TV origin or isolation");let reached=false;try{await fetch("https://www.youtube.com/blocked");reached=true}catch{}if(reached)throw Error("TV window network not blocked");window.tvSnapshot=true;return "snapshot"}if(tv.phase==="mint"&&window.tvSnapshot&&tv.integrityToken==="integrity"&&tv.livingRoomId==="living=")return "tv-proof";throw Error("bad TV binding")}if(video!=="abcdefghijk"||context.client.visitorData!=="smoke-visitor"||att.R.bgChallenge.program!=="smoke-program"||config.EVENT_ID!=="smoke-event"||force!==false||visitorFirst!==true)throw Error("bad binding");return "smoke-proof"};export{x as default};`

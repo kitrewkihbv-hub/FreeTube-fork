@@ -37,7 +37,7 @@ jobs:
             cat "$RUNNER_TEMP/tv-smoke.log"
           else
             cat "$RUNNER_TEMP/tv-smoke.log"
-            grep -E '\[PO-Token\]|proof window smoke failed|Proof window smoke timed out|Proof smoke (checkpoint|navigation|protocol)' "$RUNNER_TEMP/tv-smoke.log" | tail -12 | while IFS= read -r line; do echo "::error::$line"; done || true
+            grep -E '\[PO-Token\]|proof window smoke failed|Proof window smoke timed out|Proof smoke (checkpoint|navigation|protocol|lifecycle)' "$RUNNER_TEMP/tv-smoke.log" | tail -24 | while IFS= read -r line; do echo "::error::$line"; done || true
             exit 1
           fi
       - name: Test TV solver in a real sandboxed iframe
