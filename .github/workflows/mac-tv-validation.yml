@@ -22,6 +22,7 @@ jobs:
           version: 11
           cache: false
       - name: Install and test offline playback contracts
+        id: install_and_test
         run: |
           set -euo pipefail
           pnpm install --frozen-lockfile
@@ -40,6 +41,7 @@ jobs:
             exit 1
           fi
       - name: Test TV solver in a real sandboxed iframe
+        if: ${{ !cancelled() && steps.install_and_test.outcome == 'success' }}
         run: |
           set -euo pipefail
           pnpm exec webpack --config _scripts/electron-tv-solver-smoke.config.cjs
