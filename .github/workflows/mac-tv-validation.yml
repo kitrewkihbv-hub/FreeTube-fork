@@ -1,4 +1,4 @@
-# Offline macOS validation: TV-first proof origin, subsequent Web and TV fallback, no live YouTube credentials.
+# Offline macOS validation of both proof-window orders, without live YouTube credentials.
 name: Mac TV Playback Validation
 on:
   push:
@@ -33,13 +33,20 @@ jobs:
         run: |
           set -euo pipefail
           pnpm exec webpack --config _scripts/electron-proof-smoke.config.cjs
-          if pnpm exec electron .cache/electron-proof-smoke/main.cjs > "$RUNNER_TEMP/tv-smoke.log" 2>&1; then
-            cat "$RUNNER_TEMP/tv-smoke.log"
-          else
-            cat "$RUNNER_TEMP/tv-smoke.log"
-            grep -E '\[PO-Token\]|proof window smoke failed|Proof window smoke timed out|Proof smoke (checkpoint|navigation|protocol|lifecycle)' "$RUNNER_TEMP/tv-smoke.log" | tail -24 | while IFS= read -r line; do echo "::error::$line"; done || true
-            exit 1
-          fi
+          failed=0
+          for order in tv-first web-first; do
+            for iteration in 1 2 3; do
+              echo "Proof smoke: order=$order iteration=$iteration"
+              if PROOF_SMOKE_ORDER="$order" pnpm exec electron .cache/electron-proof-smoke/main.cjs > "$RUNNER_TEMP/tv-smoke.log" 2>&1; then
+                cat "$RUNNER_TEMP/tv-smoke.log"
+              else
+                cat "$RUNNER_TEMP/tv-smoke.log"
+                grep -E '\[PO-Token\]|proof window smoke failed|Proof window smoke timed out|Proof smoke (order|checkpoint|navigation|protocol|lifecycle)' "$RUNNER_TEMP/tv-smoke.log" | tail -24 | while IFS= read -r line; do echo "::error::$line"; done || true
+                failed=1
+              fi
+            done
+          done
+          exit "$failed"
       - name: Test TV solver in a real sandboxed iframe
         if: ${{ !cancelled() && steps.install_and_test.outcome == 'success' }}
         run: |
