@@ -1147,8 +1147,9 @@ function runApp() {
     // fixed-format playback diagnostics; renderer console output can contain
     // signed URLs or account data and must never be forwarded wholesale.
     if (process.env.MACTUBE_DIAGNOSTICS === '1') {
-      newWindow.webContents.on('console-message', (_event, details) => {
-        const safe = safePlaybackDiagnostic(details?.message)
+      newWindow.webContents.on('console-message', (_event, details, legacyMessage) => {
+        // Electron has shipped both an object payload and positional arguments.
+        const safe = safePlaybackDiagnostic(typeof details === 'object' ? details?.message : legacyMessage)
         if (safe) console.warn(safe)
       })
     }

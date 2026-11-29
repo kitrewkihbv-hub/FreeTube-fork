@@ -8,10 +8,10 @@ app.whenReady().then(async () => {
   const received = []
   let eventCount = 0
   let detailKind = 'none'
-  window.webContents.on('console-message', (_event, details) => {
+  window.webContents.on('console-message', (_event, details, legacyMessage) => {
     eventCount++
     detailKind = typeof details
-    const safe = safePlaybackDiagnostic(details?.message)
+    const safe = safePlaybackDiagnostic(typeof details === 'object' ? details?.message : legacyMessage)
     if (safe) received.push(safe)
   })
   await window.loadURL('data:text/html,<!doctype html><title>Offline</title>')
