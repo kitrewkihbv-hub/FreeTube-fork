@@ -3,6 +3,8 @@
 // origin to a data document using Electron's baseURLForDataURL option.
 const { app, BrowserWindow, session } = require('electron')
 const timer = setTimeout(() => { console.error('Origin probe timed out'); app.exit(1) }, 90000)
+// The probe has no MacTube main window to keep Electron alive between tests.
+app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
   const isolated = session.fromPartition('tv-origin-probe', { cache: false })
   const mode = process.env.ORIGIN_PROBE_CLEANUP || 'both'

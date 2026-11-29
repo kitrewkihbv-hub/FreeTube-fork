@@ -6,6 +6,9 @@ const path = require('node:path')
 const { generatePoToken, generateTvPoToken } = require('../src/main/poTokenGenerator.js')
 const { TV_PROOF_USER_AGENT } = require('../src/main/tvProofOrigin.cjs')
 const timer = setTimeout(() => { console.error('Proof window smoke timed out'); app.exit(1) }, 60000)
+// Unlike MacTube, this standalone test has no main window. Keep the process
+// alive between transient challenge windows; the test explicitly exits below.
+app.on('window-all-closed', () => {})
 // Synthetic data only: expose a fixed Chromium navigation code, never a URL.
 app.on('web-contents-created', (_event, contents) => {
   contents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {

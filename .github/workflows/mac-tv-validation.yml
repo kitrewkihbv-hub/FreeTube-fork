@@ -82,3 +82,16 @@ jobs:
             grep -E 'TV solver frame smoke (failed|timed out)' "$RUNNER_TEMP/tv-solver.log" | tail -5 | while IFS= read -r line; do echo "::error::$line"; done || true
             exit 1
           fi
+      - name: Test synthetic DASH playback, seeking and recovery
+        if: ${{ !cancelled() && steps.install_and_test.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          if pnpm exec electron _scripts/electron-tv-media-smoke.cjs > "$RUNNER_TEMP/tv-media.log" 2>&1; then
+            cat "$RUNNER_TEMP/tv-media.log"
+            echo "::notice::Synthetic Electron/Shaka media smoke passed"
+          else
+            cat "$RUNNER_TEMP/tv-media.log"
+            detail=$(grep -aE '^Synthetic media smoke failed:|^Media smoke timed out' "$RUNNER_TEMP/tv-media.log" | tail -1 || true)
+            echo "::error::${detail:-Synthetic media smoke failed without diagnostic}"
+            exit 1
+          fi
