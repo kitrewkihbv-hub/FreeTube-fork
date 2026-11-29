@@ -31,6 +31,17 @@ app.whenReady().then(async () => {
   const att = { R: { bgChallenge: { program: 'smoke-program' } } }
   const html = `ytcfg.set(${JSON.stringify(config)});window.ytAtN(${JSON.stringify(att)})`
   const isolated = session.fromPartition('potoken', { cache: false })
+  // Report fixed request-filter decisions only. All URLs here are synthetic;
+  // never print URL text, headers, tokens or challenge data.
+  const registerFilter = isolated.webRequest.onBeforeRequest.bind(isolated.webRequest)
+  isolated.webRequest.onBeforeRequest = (filter, listener) => registerFilter(filter, (details, callback) => {
+    listener(details, result => {
+      if (details.resourceType === 'mainFrame') {
+        console.log(`Proof smoke filter: data=${details.url.startsWith('data:text/html,')}; blocked=${result.cancel === true}`)
+      }
+      callback(result)
+    })
+  })
   const tvConfig = JSON.stringify({ challengeRequestKey: 'tv-key', WEB_PLAYER_CONTEXT_CONFIG_ID_LIVING_ROOM_WATCH: { jsUrl: '/s/player/hash/tv-player-es6-tcl.vflset/tv-player-es6-tcl.js' } })
   const tvPage = JSON.stringify({ visitorData: 'tv-visitor', LIVING_ROOM_PO_TOKEN_ID: 'living=' })
   const tvChallenge = JSON.stringify({ bgChallenge: { program: 'tv-program', globalName: 'guard', interpreterUrl: { privateDoNotAccessOrElseTrustedResourceUrlWrappedValue: '//www.google.com/js/test' } } })

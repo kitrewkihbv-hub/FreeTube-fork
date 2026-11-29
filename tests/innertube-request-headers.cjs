@@ -22,7 +22,8 @@ const { SMART_TV_VERSION, SMART_TV_USER_AGENT } = require('../src/main/smartTvId
   assert.equal(smartTv['User-Agent'], SMART_TV_USER_AGENT)
   const signedSmartTv = { 'x-youtube-client-name': '7', 'x-youtube-client-version': SMART_TV_VERSION, Authorization: 'Bearer account', 'User-Agent': 'browser' }
   configureInnertubeHeaders(signedSmartTv, 'https://www.youtube.com/youtubei/v1/player')
-  assert.equal(signedSmartTv['User-Agent'], 'browser')
+  assert.equal(signedSmartTv['User-Agent'], SMART_TV_USER_AGENT)
+  assert.equal(signedSmartTv.Referer, 'https://www.youtube.com/tv')
   const ios = { 'x-youtube-client-name': '5', 'user-agent': 'browser' }
   configureInnertubeHeaders(ios, 'https://www.youtube.com/youtubei/v1/player')
   assert.equal(ios['User-Agent'], IOS_USER_AGENT)

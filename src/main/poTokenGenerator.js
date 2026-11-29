@@ -375,7 +375,14 @@ async function trySmartHomepageProof(videoId) {
     proofWindow.webContents.on('will-navigate', event => event.preventDefault())
     proofWindow.webContents.on('will-redirect', event => event.preventDefault())
     const page = 'data:text/html,<meta http-equiv="Content-Security-Policy" content="default-src%20%27none%27%3B%20script-src%20%27unsafe-eval%27%3B%20connect-src%20https://www.youtube.com%20https://www.google.com">'
-    await boundProofOperation(() => proofWindow.loadURL(page), 8000)
+    try {
+      await boundProofOperation(() => proofWindow.loadURL(page), 8000)
+    } catch (error) {
+      const knownCodes = ['ERR_FAILED', 'ERR_ABORTED', 'ERR_BLOCKED_BY_CLIENT', 'ERR_BLOCKED_BY_RESPONSE', 'ERR_INVALID_RESPONSE', 'ERR_UNKNOWN_URL_SCHEME']
+      const code = String(error?.message || '').match(/\bERR_[A-Z_]+\b/)?.[0]
+      console.warn(`[PO-Token] stage=smart-window-load-detail; code=${knownCodes.includes(code) ? code : 'other'}`)
+      throw error
+    }
     stage = 'smart-challenge'
     const args = [videoId, context, attestation, config, false, true].map(value => JSON.stringify(value)).join(',')
     const script = cachedScript.replace('FT_PARAMS', () => args)

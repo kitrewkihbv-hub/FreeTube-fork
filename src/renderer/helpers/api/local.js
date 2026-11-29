@@ -2361,6 +2361,37 @@ function createWatchNextRequestBody(videoId) {
 // This value is outside the legacy client-selector's range.
 const TV_REFRESH_STAGE = 100
 
+// A per-video account player is never shared with account browsing or other
+// videos. OAuth can only reach the exact player endpoint, with redirects and
+// cookies disabled. Account-generation checks prevent using a stale sign-in.
+async function createAuthenticatedTvPlayer(clientContext) {
+  const generation = accountSessionGeneration
+  const account = await withPlaybackTimeout(() => getYouTubeAccountInnertube(), 5000)
+  if (!account?.session?.logged_in || generation !== accountSessionGeneration) return null
+  const tokens = await withPlaybackTimeout(() => ensureValidYouTubeAuth(), 5000)
+  if (generation !== accountSessionGeneration) return null
+  const accountFetch = createAccountFetch(() => playerTube, generation)
+  const playerFetch = async (input, init = {}) => {
+    const value = input instanceof URL ? input.href : (typeof input === 'string' ? input : input?.url)
+    const url = new URL(value)
+    if (url.origin !== 'https://www.youtube.com' || url.pathname !== '/youtubei/v1/player' || url.username || url.password) throw new Error('Untrusted account player request')
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), 8000)
+    try { return await accountFetch(input, { ...init, signal: abort.signal, credentials: 'omit', redirect: 'error' }) } finally { clearTimeout(timer) }
+  }
+  const playerTube = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: clientContext.userAgent, fetchFunc: playerFetch }), 8000)
+  playerTube.session.oauth.shouldRefreshToken = () => false
+  await withPlaybackTimeout(() => playerTube.session.signIn({ ...tokens }), 5000)
+  if (!playerTube.session.logged_in || generation !== accountSessionGeneration) return null
+  playerTube.session.context.client = { ...clientContext, tvAppInfo: clientContext.tvAppInfo ? { ...clientContext.tvAppInfo } : undefined }
+  return { playerTube, generation }
+}
+
+function accountMayHelpPlayback(candidate) {
+  const status = candidate?.data?.playabilityStatus
+  return status?.status === 'LOGIN_REQUIRED' || (status?.status === 'UNPLAYABLE' && /sign in/i.test(status.reason || ''))
+}
+
 async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
   let tvStage = 'proof'
   try {
@@ -2385,7 +2416,7 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
     for (const profileName of ['tv', 'samsung']) {
       const profile = SMART_TV_PROFILES[profileName]
       try {
-        const tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: profile.userAgent, fetchFunc: apiFetch }), 8000)
+        let tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: profile.userAgent, fetchFunc: apiFetch }), 8000)
         Object.assign(tv.session.context.client, applyTvProofToContext(tv.session.context.client, proof, profileName))
         delete tv.session.context.client.configInfo
         delete tv.session.context.client.browserName
@@ -2397,7 +2428,17 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
         playerRequest.playbackContext.contentPlaybackContext.html5Preference = 'HTML5_PREF_WANTS'
         playerRequest.playbackContext.devicePlaybackCapabilities = { supportsVp9Encoding: true, supportXhr: false }
         tvStage = 'player-request'
-        const candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', playerRequest), 8000)
+        let candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', playerRequest), 8000)
+        let signedGeneration = null
+        if (accountMayHelpPlayback(candidate)) {
+          try {
+            const authenticated = await createAuthenticatedTvPlayer(tv.session.context.client)
+            if (authenticated) {
+              const signed = await withPlaybackTimeout(() => authenticated.playerTube.session.actions.execute('/player', playerRequest), 8000)
+              if (authenticated.generation === accountSessionGeneration) { tv = authenticated.playerTube; candidate = signed; signedGeneration = authenticated.generation }
+            }
+          } catch { /* Keep the anonymous candidate if sign-in is unavailable. */ }
+        }
         if (candidate?.data?.videoDetails?.isLiveContent || candidate?.data?.videoDetails?.isLive || candidate?.data?.videoDetails?.isPostLiveDvr || candidate?.data?.videoDetails?.isUpcoming || !directStreamQuality(candidate?.data, id)) {
           console.warn(summarizeCandidate(profileName === 'tv' ? 'tv-session' : 'tv-samsung', candidate, id, [proof.poToken, proof.visitorData, proof.livingRoomId]))
           continue
@@ -2432,6 +2473,7 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
         let accountClient = null
         try { accountClient = await withPlaybackTimeout(() => getYouTubeAccountInnertube(), 5000) } catch { /* Account operations remain separate. */ }
         const { clientName, clientVersion, osName, osVersion } = tv.session.context.client
+        if (signedGeneration !== null && signedGeneration !== accountSessionGeneration) throw new Error('Account session changed')
         return {
           info,
           selectedPlayer: profileName === 'tv' ? 'tv-session' : 'tv-samsung',
@@ -2474,7 +2516,7 @@ async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
     if (!scriptResponse.ok) throw new Error('TV player script unavailable')
     const source = await withPlaybackTimeout(() => scriptResponse.text(), 8000)
     const timestamp = timestampFromPlayer(source)
-    const tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: SMART_TV_DOWNGRADED_USER_AGENT, fetchFunc: apiFetch }), 8000)
+    let tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: SMART_TV_DOWNGRADED_USER_AGENT, fetchFunc: apiFetch }), 8000)
     Object.assign(tv.session.context.client, { clientName: 'TVHTML5', clientVersion: SMART_TV_DOWNGRADED_VERSION, userAgent: SMART_TV_DOWNGRADED_USER_AGENT, clientScreen: 'WATCH' })
     delete tv.session.context.client.configInfo
     delete tv.session.context.client.browserName
@@ -2487,7 +2529,17 @@ async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
     body.playbackContext.contentPlaybackContext.html5Preference = 'HTML5_PREF_WANTS'
     body.playbackContext.devicePlaybackCapabilities = { supportsVp9Encoding: true, supportXhr: false }
     stage = 'player-request'
-    const candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', body), 8000)
+    let candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', body), 8000)
+    let signedGeneration = null
+    if (accountMayHelpPlayback(candidate)) {
+      try {
+        const authenticated = await createAuthenticatedTvPlayer(tv.session.context.client)
+        if (authenticated) {
+          const signed = await withPlaybackTimeout(() => authenticated.playerTube.session.actions.execute('/player', body), 8000)
+          if (authenticated.generation === accountSessionGeneration) { tv = authenticated.playerTube; candidate = signed; signedGeneration = authenticated.generation }
+        }
+      } catch { /* Keep the anonymous candidate if sign-in is unavailable. */ }
+    }
     if (candidate?.data?.videoDetails?.isLiveContent || candidate?.data?.videoDetails?.isLive || candidate?.data?.videoDetails?.isPostLiveDvr || candidate?.data?.videoDetails?.isUpcoming || !directStreamQuality(candidate?.data, id)) {
       console.warn(summarizeCandidate('tv-downgraded', candidate, id))
       return null
@@ -2514,6 +2566,7 @@ async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
     let accountClient = null
     try { accountClient = await withPlaybackTimeout(() => getYouTubeAccountInnertube(), 5000) } catch { /* Account operations remain separate. */ }
     const { clientName, clientVersion, osName, osVersion } = tv.session.context.client
+    if (signedGeneration !== null && signedGeneration !== accountSessionGeneration) throw new Error('Account session changed')
     return {
       info,
       selectedPlayer: 'tv-downgraded',

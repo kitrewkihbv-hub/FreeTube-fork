@@ -19,13 +19,13 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
   const a = local.indexOf('async function getSmartDowngradedTvDirectInfo('), b = local.indexOf('\n/**', a)
   assert.ok(a >= 0 && b > a)
   const requests = [], sessions = [], logs = []
-  let discovery = 'https://www.youtube.com/s/player/hash/tv-player-ias.vflset/tv-player-ias.js'
+  let discovery = 'https://www.youtube.com/s/player/hash/tv-player-ias.vflset/tv-player-ias.js', requireLogin = false, signedCalls = 0
   const fetch = async (request, init = {}) => {
     const url = typeof request === 'string' ? request : request.url
     assert.equal(init.credentials, 'omit'); assert.equal(init.redirect, 'error')
     if (url.includes('/s/player/')) { requests.push({ url }); return new Response(script) }
     requests.push({ url, body: JSON.parse(init.body), headers: init.headers })
-    return new Response(JSON.stringify(url.includes('/player') ? structuredClone(response) : { contents: {} }))
+    return new Response(JSON.stringify(url.includes('/player') ? requireLogin ? { playabilityStatus: { status: 'LOGIN_REQUIRED' } } : structuredClone(response) : { contents: {} }))
   }
   const createInnertube = async opts => {
     const session = await Session.create({ client_type: opts.clientType, user_agent: opts.userAgent, retrieve_player: false, retrieve_innertube_config: false, generate_session_locally: true, enable_session_cache: false, fetch: opts.fetchFunc })
@@ -40,7 +40,14 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
     Platform: { shim: { eval: async data => JSON.parse(vm.runInNewContext(`JSON.stringify((function(){${data.output}})())`, { URL }, { timeout: 10000 })) } },
     YT: { VideoInfo: class { constructor(responses, actions) { this.responses = responses; this.actions = actions; this.streaming_data = { formats: [] }; this.primary_info = {}; this.secondary_info = { owner: {}, metadata: { rows: [] } } } } },
     decipherFormats: async () => {}, accountSessionGeneration: 1, accountInnertube: null, getYouTubeAccountInnertube: async () => null, extractLocalContentDisclosures: () => null,
-    summarizeCandidate: () => 'synthetic rejected', console: { warn: message => logs.push(message) }
+    summarizeCandidate: () => 'synthetic rejected', accountMayHelpPlayback: candidate => candidate?.data?.playabilityStatus?.status === 'LOGIN_REQUIRED',
+    createAuthenticatedTvPlayer: async client => {
+      signedCalls++
+      return { generation: 1, playerTube: { session: { context: { client }, actions: { execute: async (_path, body) => {
+        assert.equal(body.serviceIntegrityDimensions, undefined)
+        return { data: structuredClone(response) }
+      } } } } }
+    }, console: { warn: message => logs.push(message) }
   })
   vm.runInContext(local.slice(a, b), ctx)
   const result = await ctx.getSmartDowngradedTvDirectInfo('abcdefghijk')
@@ -68,6 +75,10 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
   const cipherPlayer = await createDowngradedTvPlayer({ source: script, response: { streamingData: { adaptiveFormats: [{ signatureCipher: cipher }] } }, solve: input => JSON.parse(vm.runInNewContext(`${meriyahSolver}\n${astringSolver}\n${ejsSolver}\nJSON.stringify(jsc(${JSON.stringify(input)}))`, { URL }, { timeout: 10000 })) })
   const cipherMedia = new URL(await cipherPlayer.decipher(undefined, cipher))
   assert.equal(cipherMedia.searchParams.get('sig'), 'zyx'); assert.equal(cipherMedia.searchParams.get('n'), 'fedcba'); assert.equal(cipherMedia.searchParams.has('pot'), false)
+  requireLogin = true
+  const signed = await ctx.getSmartDowngradedTvDirectInfo('abcdefghijk')
+  assert.equal(signed.selectedPlayer, 'tv-downgraded'); assert.equal(signedCalls, 1)
+  requireLogin = false
   const before = requests.length
   discovery = 'https://attacker.invalid/s/player/hash/tv-player-ias.vflset/tv-player-ias.js'
   assert.equal(await ctx.getSmartDowngradedTvDirectInfo('abcdefghijk'), null)

@@ -18,7 +18,7 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
   const a = local.indexOf('async function getSmartTvDirectInfo('), b = local.indexOf('\n/**', a)
   assert.ok(a >= 0 && b > a)
   const reqs = [], sessions = []
-  let rejectPrimary = false
+  let rejectPrimary = false, requireLogin = false, signedCalls = 0
   const fetch = async (request, init = {}) => {
     const url = typeof request === 'string' ? request : request.url
     assert.equal(init.credentials, 'omit'); assert.equal(init.redirect, 'error')
@@ -26,7 +26,8 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
     const body = JSON.parse(init.body)
     reqs.push({ url, body, headers: init.headers })
     const rejected = rejectPrimary && url.includes('/player') && body.context.client.clientVersion === SMART_TV_VERSION
-    return new Response(JSON.stringify(url.includes('/player') ? rejected ? { playabilityStatus: { status: 'ERROR' } } : structuredClone(response) : { contents: {} }))
+    const playerData = requireLogin ? { playabilityStatus: { status: 'LOGIN_REQUIRED' } } : rejected ? { playabilityStatus: { status: 'ERROR' } } : structuredClone(response)
+    return new Response(JSON.stringify(url.includes('/player') ? playerData : { contents: {} }))
   }
   const createInnertube = async opts => {
     const session = await Session.create({ client_type: opts.clientType, user_agent: opts.userAgent, retrieve_player: false, retrieve_innertube_config: false, generate_session_locally: true, enable_session_cache: false, fetch: opts.fetchFunc })
@@ -41,6 +42,14 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
     withPlaybackTimeout, tvPlayerScriptUrl, timestampFromPlayer, createTvPlayer, applyTvProofToContext, directStreamQuality, isGoogleVideoDirect,
     SMART_TV_PROFILES, TV_REFRESH_STAGE: 100, ClientType, Constants, createInnertube,
     summarizeCandidate: kind => `[synthetic] ${kind} rejected`,
+    accountMayHelpPlayback: candidate => candidate?.data?.playabilityStatus?.status === 'LOGIN_REQUIRED',
+    createAuthenticatedTvPlayer: async client => {
+      signedCalls++
+      return { generation: 1, playerTube: { session: { context: { client }, actions: { execute: async (_path, body) => {
+        assert.equal(body.serviceIntegrityDimensions.poToken, proof.poToken)
+        return { data: structuredClone(response) }
+      } } } } }
+    },
     createPlayerRequestBody: (videoId, timestamp, poToken, client) => ({ videoId, playbackContext: { contentPlaybackContext: { signatureTimestamp: timestamp } }, serviceIntegrityDimensions: { poToken }, client }),
     createWatchNextRequestBody: videoId => ({ videoId }), Utils: { generateRandomString: () => 'cpn' }, meriyahSolver, astringSolver, ejsSolver,
     Platform: { shim: { eval: async data => JSON.parse(vm.runInNewContext(`JSON.stringify((function(){${data.output}})())`, { URL }, { timeout: 10000 })) } },
@@ -83,7 +92,11 @@ const response = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId:
   const samsungMedia = new URL(await samsung.info.actions.session.player.decipher(response.streamingData.adaptiveFormats[0].url))
   assert.equal(samsungMedia.searchParams.get('cver'), SMART_TV_SAMSUNG_VERSION)
   assert.equal(samsungMedia.searchParams.get('pot'), proof.poToken)
-  rejectPrimary = false
+  rejectPrimary = false; requireLogin = true
+  const signed = await context.getSmartTvDirectInfo('abcdefghijk', false)
+  assert.equal(signed.selectedPlayer, 'tv-session'); assert.equal(signedCalls, 1)
+  assert.equal(signed.info.actions.session.player.signature_timestamp, 12345001)
+  requireLogin = false
   context.YT.VideoInfo = class { constructor() { this.primary_info = null } }
   assert.equal(await context.getSmartTvDirectInfo('abcdefghijk', false), null)
   assert.ok(logs.includes('[TV-Playback] stage=details; incomplete'))
