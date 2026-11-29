@@ -4,6 +4,7 @@ const { app, session } = require('electron')
 const { writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { generatePoToken, generateTvPoToken } = require('../src/main/poTokenGenerator.js')
+const { TV_PROOF_USER_AGENT } = require('../src/main/tvProofOrigin.cjs')
 const timer = setTimeout(() => { console.error('Proof window smoke timed out'); app.exit(1) }, 60000)
 // Synthetic data only: expose a fixed Chromium navigation code, never a URL.
 app.on('web-contents-created', (_event, contents) => {
@@ -13,7 +14,7 @@ app.on('web-contents-created', (_event, contents) => {
   })
 })
 app.whenReady().then(async () => {
-  const synthetic = `async function x(video,context,att,config,force,visitorFirst,tv){if(tv){if(tv.kind!=="tv-session")throw Error("bad TV mode");if(tv.phase==="snapshot"){if(tv.challenge.bgChallenge.program!=="tv-program"||tv.interpreter!=="synthetic interpreter")throw Error("bad TV challenge");window.tvSnapshot=true;return "snapshot"}if(tv.phase==="mint"&&window.tvSnapshot&&tv.integrityToken==="integrity"&&tv.livingRoomId==="living=")return "tv-proof";throw Error("bad TV binding")}if(video!=="abcdefghijk"||context.client.visitorData!=="smoke-visitor"||att.R.bgChallenge.program!=="smoke-program"||config.EVENT_ID!=="smoke-event"||force!==false||visitorFirst!==true)throw Error("bad binding");return "smoke-proof"};export{x as default};`
+  const synthetic = `async function x(video,context,att,config,force,visitorFirst,tv){if(tv){if(tv.kind!=="tv-session")throw Error("bad TV mode");if(tv.phase==="snapshot"){if(tv.challenge.bgChallenge.program!=="tv-program"||tv.interpreter!=="synthetic interpreter")throw Error("bad TV challenge");if(location.origin!=="https://www.youtube.com"||navigator.userAgent!==${JSON.stringify(TV_PROOF_USER_AGENT)}||document.cookie)throw Error("bad TV origin or isolation");let reached=false;try{await fetch("https://www.youtube.com/blocked");reached=true}catch{}if(reached)throw Error("TV window network not blocked");window.tvSnapshot=true;return "snapshot"}if(tv.phase==="mint"&&window.tvSnapshot&&tv.integrityToken==="integrity"&&tv.livingRoomId==="living=")return "tv-proof";throw Error("bad TV binding")}if(video!=="abcdefghijk"||context.client.visitorData!=="smoke-visitor"||att.R.bgChallenge.program!=="smoke-program"||config.EVENT_ID!=="smoke-event"||force!==false||visitorFirst!==true)throw Error("bad binding");return "smoke-proof"};export{x as default};`
   writeFileSync(path.join(__dirname, 'botGuardScript.js'), synthetic)
   const config = { EVENT_ID: 'smoke-event', INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: 'smoke-version', visitorData: 'smoke-visitor' } } }
   const att = { R: { bgChallenge: { program: 'smoke-program' } } }

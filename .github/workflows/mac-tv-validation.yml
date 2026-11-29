@@ -1,4 +1,4 @@
-# Offline macOS validation: includes TV integrity fallback and window-stage diagnostics; no live YouTube credentials.
+# Offline macOS validation: includes TV proof origin, integrity fallback and sandbox checks; no live YouTube credentials.
 name: Mac TV Playback Validation
 on:
   push:

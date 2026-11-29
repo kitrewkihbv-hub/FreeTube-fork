@@ -48,7 +48,7 @@ async function testChallengeNetworkPolicy() {
   assert.ok(a >= 0 && b > a)
   let handler
   const isolated = { setPermissionCheckHandler() {}, setPermissionRequestHandler() {}, setUserAgent() {}, webRequest: { onBeforeSendHeaders() {}, onHeadersReceived() {}, onBeforeRequest(_filter, callback) { handler = callback } } }
-  const ctx = vm.createContext({ session: { fromPartition: () => isolated, defaultSession: { getUserAgent: () => 'Mozilla Electron/1' } }, theSession: null, cachedScript: null, smartProofContentsId: 42, smartProofIsTv: false, URL, process: { env: {} }, __dirname: '/', join: () => '/', readFile: async () => 'async function x(){};export{x as default};' })
+  const ctx = vm.createContext({ session: { fromPartition: () => isolated, defaultSession: { getUserAgent: () => 'Mozilla Electron/1' } }, theSession: null, cachedScript: null, smartProofContentsId: 42, smartProofIsTv: false, TV_PROOF_PAGE_URL: 'https://www.youtube.com/', URL, process: { env: {} }, __dirname: '/', join: () => '/', readFile: async () => 'async function x(){};export{x as default};' })
   vm.runInContext(source.slice(a, b), ctx)
   await ctx.sharedInit()
   const allowed = (url, id = 42, resourceType = 'xhr') => { let result; handler({ url, webContentsId: id, resourceType }, value => { result = value }); return !result.cancel }
@@ -59,6 +59,10 @@ async function testChallengeNetworkPolicy() {
   assert.equal(allowed('https://www.youtube.com/youtubei/v1/player'), false)
   assert.equal(allowed('https://www.youtube.com/youtubei/v1/att/get'), false)
   ctx.smartProofIsTv = true
+  assert.equal(allowed('https://www.youtube.com/', 42, 'mainFrame'), true)
+  assert.equal(allowed('https://www.youtube.com/', 42, 'xhr'), false)
+  assert.equal(allowed('https://www.youtube.com/?other', 42, 'mainFrame'), false)
+  assert.equal(allowed('data:text/html,unexpected', 42, 'mainFrame'), false)
   assert.equal(allowed('https://www.youtube.com/youtubei/v1/att/get'), false)
   assert.equal(allowed('https://www.google.com/js/interpreter'), false)
   assert.equal(allowed('https://www.youtube.com/api/jnn/v1/GenerateIT'), false)
