@@ -5,10 +5,13 @@ const { app, BrowserWindow, session } = require('electron')
 const timer = setTimeout(() => { console.error('Origin probe timed out'); app.exit(1) }, 90000)
 app.whenReady().then(async () => {
   const isolated = session.fromPartition('tv-origin-probe', { cache: false })
+  const mode = process.env.ORIGIN_PROBE_CLEANUP || 'both'
+  if (!['none', 'close', 'clear', 'both'].includes(mode)) throw Error('Invalid probe mode')
   isolated.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
     callback({ cancel: !details.url.startsWith('data:text/html,') })
   })
   for (let i = 0; i < 6; i++) {
+    console.log(`Origin probe iteration=${i + 1}; mode=${mode}`)
     const window = new BrowserWindow({ show: false, webPreferences: { session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } })
     try {
       await window.loadURL('data:text/html,<!doctype html><html><body></body></html>', { baseURLForDataURL: 'https://www.youtube.com/' })
@@ -19,8 +22,8 @@ app.whenReady().then(async () => {
       })()`)
       if (result.origin !== 'https://www.youtube.com' || !result.networkBlocked) throw Error(`origin=${result.origin === 'null' ? 'opaque' : result.origin === 'https://www.youtube.com' ? 'youtube' : 'other'}; blocked=${result.networkBlocked === true}`)
     } finally { window.destroy() }
-    await isolated.closeAllConnections()
-    await isolated.clearData()
+    if (mode === 'close' || mode === 'both') await isolated.closeAllConnections()
+    if (mode === 'clear' || mode === 'both') await isolated.clearData()
   }
   console.log('Origin probe passed six synthetic windows')
   clearTimeout(timer); app.exit(0)

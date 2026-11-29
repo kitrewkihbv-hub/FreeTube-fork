@@ -33,15 +33,21 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          if pnpm exec electron _scripts/electron-tv-origin-probe.cjs > "$RUNNER_TEMP/tv-origin-probe.log" 2>&1; then
-            cat "$RUNNER_TEMP/tv-origin-probe.log"
-            echo "::notice::Synthetic alternate origin probe passed"
-          else
-            cat "$RUNNER_TEMP/tv-origin-probe.log"
-            detail=$(grep -E 'Origin probe (failed|timed out)' "$RUNNER_TEMP/tv-origin-probe.log" | tail -1 || true)
-            echo "::warning::${detail:-Origin probe failed without diagnostic}"
-            exit 1
-          fi
+          failed=0
+          for mode in none close clear both; do
+            for iteration in 1 2; do
+              if ORIGIN_PROBE_CLEANUP="$mode" pnpm exec electron _scripts/electron-tv-origin-probe.cjs > "$RUNNER_TEMP/tv-origin-probe.log" 2>&1; then
+                cat "$RUNNER_TEMP/tv-origin-probe.log"
+                echo "::notice::Origin probe mode=$mode run=$iteration passed"
+              else
+                cat "$RUNNER_TEMP/tv-origin-probe.log"
+                detail=$(grep -aE '^Origin probe (iteration|failed|timed out)' "$RUNNER_TEMP/tv-origin-probe.log" | tail -2 | tr '\n' '|' || true)
+                echo "::warning::Origin probe mode=$mode run=$iteration failed; ${detail:-no diagnostic}"
+                failed=1
+              fi
+            done
+          done
+          exit "$failed"
       - name: Smoke test isolated proof windows on macOS
         run: |
           set -euo pipefail
