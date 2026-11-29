@@ -3,22 +3,37 @@
 const { app, session } = require('electron')
 const { writeFileSync } = require('node:fs')
 const path = require('node:path')
-const { generatePoToken } = require('../src/main/poTokenGenerator.js')
-const timer = setTimeout(() => { console.error('Proof window smoke timed out'); app.exit(1) }, 30000)
+const { generatePoToken, generateTvPoToken } = require('../src/main/poTokenGenerator.js')
+const timer = setTimeout(() => { console.error('Proof window smoke timed out'); app.exit(1) }, 60000)
 app.whenReady().then(async () => {
-  const synthetic = `async function x(video,context,att,config,force,visitorFirst){if(video!=="abcdefghijk"||context.client.visitorData!=="smoke-visitor"||att.R.bgChallenge.program!=="smoke-program"||config.EVENT_ID!=="smoke-event"||force!==false||visitorFirst!==true)throw Error("bad binding");return "smoke-proof"};export{x as default};`
+  const synthetic = `async function x(video,context,att,config,force,visitorFirst,tv){if(tv){if(tv.kind!=="tv-session")throw Error("bad TV mode");if(tv.phase==="snapshot"){if(tv.challenge.bgChallenge.program!=="tv-program"||tv.interpreter!=="synthetic interpreter")throw Error("bad TV challenge");window.tvSnapshot=true;return "snapshot"}if(tv.phase==="mint"&&window.tvSnapshot&&tv.integrityToken==="integrity"&&tv.livingRoomId==="living=")return "tv-proof";throw Error("bad TV binding")}if(video!=="abcdefghijk"||context.client.visitorData!=="smoke-visitor"||att.R.bgChallenge.program!=="smoke-program"||config.EVENT_ID!=="smoke-event"||force!==false||visitorFirst!==true)throw Error("bad binding");return "smoke-proof"};export{x as default};`
   writeFileSync(path.join(__dirname, 'botGuardScript.js'), synthetic)
   const config = { EVENT_ID: 'smoke-event', INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: 'smoke-version', visitorData: 'smoke-visitor' } } }
   const att = { R: { bgChallenge: { program: 'smoke-program' } } }
   const html = `ytcfg.set(${JSON.stringify(config)});window.ytAtN(${JSON.stringify(att)})`
   const isolated = session.fromPartition('potoken', { cache: false })
+  const tvConfig = JSON.stringify({ challengeRequestKey: 'tv-key', WEB_PLAYER_CONTEXT_CONFIG_ID_LIVING_ROOM_WATCH: { jsUrl: '/s/player/hash/tv-player-es6-tcl.vflset/tv-player-es6-tcl.js' } })
+  const tvPage = JSON.stringify({ visitorData: 'tv-visitor', LIVING_ROOM_PO_TOKEN_ID: 'living=' })
+  const tvChallenge = JSON.stringify({ bgChallenge: { program: 'tv-program', globalName: 'guard', interpreterUrl: { privateDoNotAccessOrElseTrustedResourceUrlWrappedValue: '//www.google.com/js/test' } } })
   isolated.fetch = async (url, opts) => {
-    if (url !== 'https://www.youtube.com/' || opts.credentials !== 'omit' || opts.redirect !== 'error') throw Error('bad homepage request')
-    return { ok: true, text: async () => html }
+    if (opts.credentials !== 'omit' || opts.redirect !== 'error') throw Error('bad anonymous request')
+    let text
+    if (url === 'https://www.youtube.com/') text = html
+    else if (url.startsWith('https://www.youtube.com/tv_config?')) text = tvConfig
+    else if (url === 'https://www.youtube.com/tv') text = tvPage
+    else if (url.startsWith('https://www.youtube.com/youtubei/v1/att/get?')) text = tvChallenge
+    else if (url === 'https://www.google.com/js/test') text = 'synthetic interpreter'
+    else if (url === 'https://www.youtube.com/api/jnn/v1/GenerateIT') {
+      if (opts.body !== '["tv-key","snapshot"]') throw Error('bad TV integrity binding')
+      text = '["integrity"]'
+    } else throw Error('unexpected synthetic request')
+    return { ok: true, text: async () => text }
   }
   const result = await generatePoToken('abcdefghijk', JSON.stringify({ client: { visitorData: 'old-visitor' } }), '{}', '{}')
   if (result.source !== 'smarttube-homepage' || result.poToken !== 'smoke-proof' || result.visitorData !== 'smoke-visitor' || result.webClient.clientVersion !== 'smoke-version') throw Error('proof binding mismatch')
-  console.log('Actual Electron isolated proof window and homepage pairing smoke passed (synthetic data; no YouTube playback).')
+  const tvResult = await generateTvPoToken()
+  if (tvResult.kind !== 'tv-session' || tvResult.poToken !== 'tv-proof' || tvResult.visitorData !== 'tv-visitor' || tvResult.livingRoomId !== 'living=') throw Error('TV proof binding mismatch')
+  console.log('Actual Electron isolated Web and TV proof windows passed (synthetic data; no YouTube playback).')
   clearTimeout(timer)
   app.exit(0)
 }).catch(error => { console.error('Actual Electron proof window smoke failed:', error.message); clearTimeout(timer); app.exit(1) })

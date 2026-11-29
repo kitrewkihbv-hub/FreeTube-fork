@@ -1,4 +1,5 @@
 const { TV_EMBEDDED_USER_AGENT } = require('../youtubePlayerClients.cjs')
+const { SMART_TV_VERSION, SMART_TV_USER_AGENT } = require('./smartTvIdentity.cjs')
 
 // Keep these in sync with youtubei.js. Renderer fetch cannot reliably set
 // User-Agent, so Electron sets them only on matching player requests.
@@ -24,7 +25,9 @@ function configureInnertubeHeaders(requestHeaders, url) {
   setHeader('X-Youtube-Bootstrap-Logged-In', /^Bearer\s/i.test(authorization ?? '') ? 'true' : 'false')
   // Do not rewrite UA for account, history or any other InnerTube endpoint.
   if (new URL(url).pathname === '/youtubei/v1/player') {
-    if (clientName === '7' && !authorization) setHeader('User-Agent', TV_USER_AGENT)
+    if (clientName === '7' && !authorization) {
+      setHeader('User-Agent', findHeader('x-youtube-client-version') === SMART_TV_VERSION ? SMART_TV_USER_AGENT : TV_USER_AGENT)
+    }
     if (clientName === '101' && !authorization) setHeader('User-Agent', VISIONOS_USER_AGENT)
     if (clientName === '5') setHeader('User-Agent', IOS_USER_AGENT)
     if (clientName === '28') setHeader('User-Agent', ANDROID_VR_USER_AGENT)

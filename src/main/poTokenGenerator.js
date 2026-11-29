@@ -1,7 +1,8 @@
 import { session, BrowserWindow } from 'electron'
 import { formatPoFailure } from './poTokenErrors.cjs'
 import { parseSmartProofHomepage } from './smartProofHomepage.cjs'
-import { parseLooseJSON } from 'bgutils-js/utils'
+import { parseTvIdentity, SMART_TV_VERSION, SMART_TV_USER_AGENT } from './smartTvIdentity.cjs'
+import { GOOG_API_KEY, parseLooseJSON } from 'bgutils-js/utils'
 import { readFile } from 'fs/promises'
 import { join } from 'path'
 
@@ -70,6 +71,14 @@ let initialized = false
  * @returns {Promise<{poToken: string, visitorData: string, source: string}>}
  */
 export function generatePoToken(videoId, context, initialAttestationData, ytConfig, proxyUrl) {
+  return queueProof(() => internalGeneratePotoken(videoId, context, initialAttestationData, ytConfig, proxyUrl))
+}
+
+export function generateTvPoToken(proxyUrl) {
+  return queueProof(() => internalGenerateTvPoToken(proxyUrl))
+}
+
+function queueProof(work) {
   // We use a promise queue instead of running the `internalGeneratePotoken` function directly
   // so that we can reuse the same session by clearing all data
   // associated with the session before triggering generating the next PO token.
@@ -95,7 +104,7 @@ export function generatePoToken(videoId, context, initialAttestationData, ytConf
         return Promise.reject(new Error('YouTube proof generation failed at initialization; see [PO-Token] diagnostics.'))
       }
     }
-    return internalGeneratePotoken(videoId, context, initialAttestationData, ytConfig, proxyUrl)
+    return work()
   })
 
   // schedule the cleanup separately,
@@ -122,6 +131,7 @@ let cachedScript
 // The active challenge renderer has no account session or IPC. Its network
 // is limited to the interpreter and integrity endpoint.
 let smartProofContentsId
+let smartProofIsTv = false
 
 async function sharedInit() {
   // setup session
@@ -174,7 +184,7 @@ async function sharedInit() {
     if (details.webContentsId === smartProofContentsId && smartProofContentsId !== undefined) {
       try {
         const url = new URL(details.url)
-        const allowed = url.protocol === 'https:' && !url.username && !url.password &&
+        const allowed = !smartProofIsTv && url.protocol === 'https:' && !url.username && !url.password &&
           ((url.hostname === 'www.google.com' && url.pathname.startsWith('/js/')) ||
            (url.hostname === 'www.youtube.com' && url.pathname.startsWith('/api/jnn/v1/')))
         // The challenge document is a static data URL supplied by the app.
@@ -196,6 +206,104 @@ async function sharedInit() {
   const scriptExportMatch = scriptContent.match(/export{(\w+) as default};/)
 
   cachedScript = scriptContent.replace(scriptExportMatch[0], `;return await ${scriptExportMatch[1]}(FT_PARAMS)`)
+}
+
+// An anonymous TV proof uses its own config key and a session ID from the same
+// /tv response as the visitor. This runs in the same serialized, cleared,
+// account-free session as the Web proof, never in the account partition.
+async function internalGenerateTvPoToken(proxyUrl) {
+  const abort = new AbortController()
+  let window
+  let stage = 'tv-proxy'
+  try {
+    try {
+      await boundProofOperation(() => theSession.setProxy(proxyUrl ? { proxyRules: proxyUrl } : { mode: 'system' }), 6000)
+    } catch (error) {
+      if (error?.code === 'PO_TIMEOUT') proofSessionUnsafe = true
+      throw error
+    }
+    const getText = async (url, options = {}) => boundProofOperation(async () => {
+      const response = await theSession.fetch(url, {
+        ...options, credentials: 'omit', redirect: 'error', signal: abort.signal
+      })
+      if (!response.ok) throw new Error(`TV request failed with status ${response.status}`)
+      const text = await response.text()
+      if (text.length > 5_000_000) throw new Error('TV configuration unavailable')
+      return text
+    }, 10000)
+    stage = 'tv-configuration'
+    const headers = { 'User-Agent': SMART_TV_USER_AGENT, 'Accept-Language': 'en-US' }
+    const [config, tv] = await Promise.all([
+      getText('https://www.youtube.com/tv_config?action_get_config=true&client=lb4&theme=cl', { headers }),
+      getText('https://www.youtube.com/tv', { headers })
+    ])
+    const identity = parseTvIdentity(config, tv)
+    stage = 'tv-attestation'
+    const challenge = JSON.parse(await getText('https://www.youtube.com/youtubei/v1/att/get?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ context: { client: { clientName: 'TVHTML5', clientVersion: SMART_TV_VERSION } }, engagementType: 'ENGAGEMENT_TYPE_UNBOUND' })
+    }))
+    const rawUrl = challenge?.bgChallenge?.interpreterUrl?.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue
+    if (typeof rawUrl !== 'string') throw new Error('TV challenge interpreter unavailable')
+    const interpreterUrl = new URL(rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl)
+    if (interpreterUrl.protocol !== 'https:' || interpreterUrl.hostname !== 'www.google.com' || interpreterUrl.port || interpreterUrl.username || interpreterUrl.password || !interpreterUrl.pathname.startsWith('/js/')) throw new Error('TV challenge interpreter unavailable')
+    stage = 'tv-interpreter'
+    const interpreter = await getText(interpreterUrl.toString())
+    stage = 'tv-window'
+    window = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 720,
+      webPreferences: { session: theSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, backgroundThrottling: false }
+    })
+    smartProofContentsId = window.webContents.id
+    smartProofIsTv = true
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.webContents.on('will-navigate', event => event.preventDefault())
+    window.webContents.on('will-redirect', event => event.preventDefault())
+    const page = 'data:text/html,<meta http-equiv="Content-Security-Policy" content="default-src%20%27none%27%3B%20script-src%20%27unsafe-eval%27%3B%20connect-src%20%27none%27">'
+    await boundProofOperation(() => window.loadURL(page), 8000)
+    const execute = async (data, timeout) => {
+      const args = ['', {}, {}, {}, false, false, data].map(value => JSON.stringify(value)).join(',')
+      const script = cachedScript.replace('FT_PARAMS', () => args)
+      const wrapped = `(async () => { try { ${script} } catch (error) { return { __ftError: true, message: String(error?.message || ''), stack: String(error?.stack || ''), stage: String(error?.poStage || '') } } })()`
+      const result = await boundProofOperation(() => window.webContents.executeJavaScript(wrapped), timeout)
+      if (result?.__ftError) {
+        const error = new Error(result.message)
+        error.stack = result.stack
+        error.poStage = result.stage
+        throw error
+      }
+      return result
+    }
+    stage = 'tv-snapshot'
+    const snapshot = await execute({ kind: 'tv-session', phase: 'snapshot', challenge, interpreter }, 15000)
+    if (typeof snapshot !== 'string' || !snapshot || snapshot.length > 1_000_000) throw new Error('TV challenge snapshot unavailable')
+    stage = 'tv-integrity'
+    const integrity = JSON.parse(await getText('https://www.youtube.com/api/jnn/v1/GenerateIT', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json+protobuf', 'x-goog-api-key': GOOG_API_KEY, 'x-user-agent': 'grpc-web-javascript/0.1' },
+      body: JSON.stringify([identity.requestKey, snapshot])
+    }))
+    if (typeof integrity?.[0] !== 'string' || !integrity[0] || integrity[0].length > 100_000) throw new Error('TV integrity token unavailable')
+    stage = 'tv-mint'
+    const token = await execute({ kind: 'tv-session', phase: 'mint', integrityToken: integrity[0], livingRoomId: identity.livingRoomId }, 10000)
+    if (typeof token !== 'string' || !token || token.length > 4096) throw new Error('BotGuard returned an empty proof token')
+    return { kind: 'tv-session', poToken: token, visitorData: identity.visitorData, livingRoomId: identity.livingRoomId, playerUrl: identity.playerUrl }
+  } catch (error) {
+    console.warn(formatPoFailure(stage, error))
+    // Do not attach untrusted remote errors to the IPC response.
+    // eslint-disable-next-line preserve-caught-error
+    if (proofSessionUnsafe) throw new Error('The proof session could not be safely reset. Restart MacTube and retry.')
+    // eslint-disable-next-line preserve-caught-error
+    throw new Error(`YouTube TV proof generation failed at ${stage}; see [PO-Token] diagnostics.`)
+  } finally {
+    abort.abort()
+    if (window && !window.isDestroyed()) window.destroy()
+    smartProofContentsId = undefined
+    smartProofIsTv = false
+  }
 }
 
 // Electron adaptation of SmartTube's paired-homepage and visitor-first Web

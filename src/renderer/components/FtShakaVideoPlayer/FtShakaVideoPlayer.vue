@@ -283,6 +283,10 @@ const props = defineProps({
     type: Boolean,
     default: false
   },
+  tvDirect: {
+    type: Boolean,
+    default: false
+  },
   title: {
     type: String,
     default: ''
@@ -2838,7 +2842,7 @@ onMounted(async () => {
   player.configure(getPlayerConfig(props.format, defaultQuality.value === 'auto'))
 
   if (process.env.SUPPORTS_LOCAL_API) {
-    player.getNetworkingEngine().registerRequestFilter(requestFilter)
+    player.getNetworkingEngine().registerRequestFilter((type, request, context) => requestFilter(type, request, context, props.tvDirect))
     player.getNetworkingEngine().registerResponseFilter(responseFilter)
   }
 

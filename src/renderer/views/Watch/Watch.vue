@@ -124,6 +124,7 @@
           :manifest-src="manifestSrc"
           :manifest-mime-type="manifestMimeType"
           :prefer-original-audio="smartDirect"
+          :tv-direct="selectedPlayer === 'tv-session'"
           :sabr-data="sabrData"
           :legacy-formats="legacyFormats"
           :start-time="startTimeSeconds"

@@ -25,7 +25,12 @@ import { loadAccountActivity } from './youtubeAccountActivity'
 import { createYouTubeWatchTracker } from './youtubeWatchTracker'
 import { hasLiveBadge } from './discoveryFeed'
 import { parseMusicSearchResults } from './musicSearch.cjs'
-import { isTrustedYouTubeManifest, selectDirectClient } from '../player/directClientSelection.cjs'
+import { directStreamQuality, isGoogleVideoDirect, isTrustedYouTubeManifest, selectDirectClient } from '../player/directClientSelection.cjs'
+import { SMART_TV_VERSION, SMART_TV_USER_AGENT, applyTvProofToContext } from '../../../main/smartTvIdentity.cjs'
+import { createTvPlayer, tvPlayerScriptUrl, timestampFromPlayer } from '../player/tvPlayback.cjs'
+import meriyahSolver from '../player/tv-solver/meriyah-6.1.4.min.txt?tvSolverSource'
+import astringSolver from '../player/tv-solver/astring-1.9.0.min.txt?tvSolverSource'
+import ejsSolver from '../player/tv-solver/yt.solver.core.txt?tvSolverSource'
 import { selectSmartClient, withPlaybackTimeout } from '../player/smartPlayback.cjs'
 import { summarizeCandidate, summarizeRequestFailure, observeWebPlayerRequest } from '../player/playbackDiagnostics.cjs'
 
@@ -2351,6 +2356,91 @@ function createWatchNextRequestBody(videoId) {
   }
 }
 
+// A TV session is refreshed once after a media rejection before falling back.
+// This value is outside the legacy client-selector's range.
+const TV_REFRESH_STAGE = 100
+
+async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
+  let tvStage = 'proof'
+  try {
+    onProgress('tv')
+    const proof = await withPlaybackTimeout(() => window.ftElectron.generateTvPoToken(), 90000)
+    if (proof?.kind !== 'tv-session') throw new Error('TV proof unavailable')
+    const apiFetch = async (input, init = {}) => {
+      const abort = new AbortController()
+      const timer = setTimeout(() => abort.abort(), 8000)
+      try { return await fetch(input, { ...init, signal: abort.signal, credentials: 'omit', redirect: 'error' }) } finally { clearTimeout(timer) }
+    }
+    tvStage = 'player-script'
+    onProgress('player')
+    const playerUrl = tvPlayerScriptUrl(proof.playerUrl)
+    const response = await withPlaybackTimeout(() => apiFetch(playerUrl), 10000)
+    if (!response.ok) throw new Error('TV player script unavailable')
+    const source = await withPlaybackTimeout(() => response.text(), 8000)
+    const timestamp = timestampFromPlayer(source)
+    const tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: SMART_TV_USER_AGENT, fetchFunc: apiFetch }), 8000)
+    Object.assign(tv.session.context.client, applyTvProofToContext(tv.session.context.client, proof))
+    delete tv.session.context.client.configInfo
+    delete tv.session.context.client.browserName
+    delete tv.session.context.client.browserVersion
+    // No client override: youtubei.js would replace the paired TV version and UA.
+    const cpn = Utils.generateRandomString(16)
+    const playerRequest = createPlayerRequestBody(id, timestamp, proof.poToken)
+    playerRequest.cpn = cpn
+    playerRequest.playbackContext.contentPlaybackContext.html5Preference = 'HTML5_PREF_WANTS'
+    playerRequest.playbackContext.devicePlaybackCapabilities = { supportsVp9Encoding: true, supportXhr: false }
+    tvStage = 'player-request'
+    const candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', playerRequest), 8000)
+    if (candidate?.data?.videoDetails?.isLiveContent || candidate?.data?.videoDetails?.isLive || candidate?.data?.videoDetails?.isPostLiveDvr || candidate?.data?.videoDetails?.isUpcoming || !directStreamQuality(candidate?.data, id)) {
+      console.warn(summarizeCandidate('tv-session', candidate, id, [proof.poToken, proof.visitorData, proof.livingRoomId]))
+      return null
+    }
+    const streams = candidate.data.streamingData
+    // Strip untrusted URLs before the parser, preserving every trusted audio track.
+    streams.formats = (streams.formats || []).filter(isGoogleVideoDirect)
+    streams.adaptiveFormats = (streams.adaptiveFormats || []).filter(isGoogleVideoDirect)
+    tvStage = 'decipher'
+    onProgress('formats')
+    const player = await withPlaybackTimeout(() => createTvPlayer({
+      source,
+      response: candidate.data,
+      proof,
+      clientVersion: SMART_TV_VERSION,
+      // The downloaded player is run only by the existing sandboxed iframe,
+      // which has no network, Node, or account access. Never log solver output.
+      solve: input => Platform.shim.eval({ output: `${meriyahSolver}\n${astringSolver}\n${ejsSolver}\nreturn jsc(${JSON.stringify(input)});` })
+    }), 15000)
+    tvStage = 'details'
+    onProgress('details')
+    const web = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.WEB, fetchFunc: apiFetch }), 8000)
+    web.session.player = player
+    const next = await withPlaybackTimeout(() => web.session.actions.execute('/next', createWatchNextRequestBody(id)), 8000)
+    const info = new YT.VideoInfo([candidate, next], web.session.actions, cpn)
+    if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) return null
+    await withPlaybackTimeout(() => decipherFormats(info.streaming_data.formats, player), 8000)
+    const accountGeneration = accountSessionGeneration
+    let accountClient = null
+    try { accountClient = await withPlaybackTimeout(() => getYouTubeAccountInnertube(), 5000) } catch { /* Account operations remain separate. */ }
+    const { clientName, clientVersion, osName, osVersion } = tv.session.context.client
+    return {
+      info,
+      selectedPlayer: 'tv-session',
+      smartDirect: true,
+      smartNextStage: isRefresh ? 1 : TV_REFRESH_STAGE,
+      poToken: undefined,
+      clientInfo: { clientName: Constants.CLIENT_NAME_IDS[clientName], clientVersion, osName, osVersion },
+      adEndTimeUnixMs: 0,
+      contentDisclosures: extractLocalContentDisclosures(info),
+      watchTracker: accountClient?.session?.logged_in && accountGeneration === accountSessionGeneration
+        ? createYouTubeWatchTracker({ session: accountClient.session, tracking: candidate.data.playbackTracking, cpn, isActive: () => accountGeneration === accountSessionGeneration && accountInnertube === accountClient })
+        : null
+    }
+  } catch {
+    console.warn(`[TV-Playback] stage=${tvStage}; unavailable`)
+    throw new Error('TV playback source unavailable')
+  }
+}
+
 /**
  * Try bounded, anonymous direct clients before the Web/SABR path. Metadata is
  * fetched separately using a Web session; account tokens are never sent to the
@@ -2435,8 +2525,19 @@ async function getSmartTubeDirectInfo(id, start, onProgress = () => {}) {
  */
 export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true, smartPlayback = false, onProgress = () => {} } = {}) {
   if (smartPlayback && process.env.IS_ELECTRON) {
+    if (playerFallbackStage === 0 || playerFallbackStage === TV_REFRESH_STAGE) {
+      try {
+        const tv = await getSmartTvDirectInfo(id, playerFallbackStage === TV_REFRESH_STAGE, onProgress)
+        if (tv) return tv
+      } catch {
+        console.warn('TV session playback was unavailable; trying the existing fallbacks.')
+      }
+    }
     try {
-      const direct = await getSmartTubeDirectInfo(id, playerFallbackStage, onProgress)
+      // The old anonymous TV request has no session proof; don't mistake it
+      // for the new TV pipeline when its proof or TV solver has failed.
+      const fallbackStage = playerFallbackStage === 0 || playerFallbackStage === TV_REFRESH_STAGE ? 1 : playerFallbackStage
+      const direct = await getSmartTubeDirectInfo(id, fallbackStage, onProgress)
       if (direct) return direct
     } catch {
       console.warn('Direct playback selection was unavailable; trying the existing Web player.')

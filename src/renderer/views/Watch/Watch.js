@@ -652,7 +652,7 @@ export default defineComponent({
         // Settings changes apply on the next video/player reload, not mid-stream.
         const videoInfo = await withPlaybackTimeout(
           () => getLocalVideoInfo(requestedVideoId, { playerFallbackStage, enableSabr: this.enableSabr, smartPlayback: true, onProgress }),
-          90000
+          180000
         )
         if (!isCurrent()) return
         const enableSabr = videoInfo.smartDirect ? false : this.enableSabr

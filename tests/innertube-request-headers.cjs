@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 const { configureInnertubeHeaders, ANDROID_VR_USER_AGENT, IOS_USER_AGENT, TV_USER_AGENT, VISIONOS_USER_AGENT } = require('../src/main/innertubeRequestHeaders.cjs')
 const { TV_EMBEDDED_USER_AGENT } = require('../src/youtubePlayerClients.cjs')
+const { SMART_TV_VERSION, SMART_TV_USER_AGENT } = require('../src/main/smartTvIdentity.cjs')
 
 ;(async () => {
   const { Constants } = await import('youtubei.js')
@@ -16,6 +17,12 @@ const { TV_EMBEDDED_USER_AGENT } = require('../src/youtubePlayerClients.cjs')
     configureInnertubeHeaders(account, 'https://www.youtube.com/youtubei/v1/player')
     assert.equal(account['User-Agent'], 'browser')
   }
+  const smartTv = { 'x-youtube-client-name': '7', 'x-youtube-client-version': SMART_TV_VERSION, 'User-Agent': 'browser' }
+  configureInnertubeHeaders(smartTv, 'https://www.youtube.com/youtubei/v1/player')
+  assert.equal(smartTv['User-Agent'], SMART_TV_USER_AGENT)
+  const signedSmartTv = { 'x-youtube-client-name': '7', 'x-youtube-client-version': SMART_TV_VERSION, Authorization: 'Bearer account', 'User-Agent': 'browser' }
+  configureInnertubeHeaders(signedSmartTv, 'https://www.youtube.com/youtubei/v1/player')
+  assert.equal(signedSmartTv['User-Agent'], 'browser')
   const ios = { 'x-youtube-client-name': '5', 'user-agent': 'browser' }
   configureInnertubeHeaders(ios, 'https://www.youtube.com/youtubei/v1/player')
   assert.equal(ios['User-Agent'], IOS_USER_AGENT)

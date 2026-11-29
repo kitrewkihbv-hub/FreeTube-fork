@@ -29,7 +29,7 @@ import contextMenu from 'electron-context-menu'
 
 import packageDetails from '../../package.json'
 import { handleOpenInExternalPlayer } from './externalPlayer'
-import { generatePoToken } from './poTokenGenerator'
+import { generatePoToken, generateTvPoToken } from './poTokenGenerator'
 import { isFreeTubeUrl } from './utils'
 import { startLocalControlServer } from './localControlServer.cjs'
 import { createMusicControlLifecycle } from './musicControlLifecycle.cjs'
@@ -1418,6 +1418,10 @@ function runApp() {
     if (isFreeTubeUrl(event.senderFrame.url)) {
       return generatePoToken(videoId, context, initialAttestationData, ytConfig, proxyUrl)
     }
+  })
+
+  ipcMain.handle(IpcChannels.GENERATE_TV_PO_TOKEN, (event) => {
+    if (isFreeTubeUrl(event.senderFrame.url)) return generateTvPoToken(proxyUrl)
   })
 
   ipcMain.handle(IpcChannels.ACCOUNT_GET_STATE, async (event) => {

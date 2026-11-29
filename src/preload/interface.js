@@ -138,6 +138,9 @@ export default {
     return ipcRenderer.invoke(IpcChannels.GENERATE_PO_TOKEN, videoId, context, initialAttestationData, ytConfig)
   },
 
+  // Anonymous TV proof; no account data or renderer-supplied URLs are accepted.
+  generateTvPoToken: () => ipcRenderer.invoke(IpcChannels.GENERATE_TV_PO_TOKEN),
+
   /**
    * @returns {Promise<import('../main/youtubeAccount').AccountState>}
    */

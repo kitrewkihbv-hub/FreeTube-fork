@@ -52,11 +52,20 @@ const config = {
             transform: (input) => {
               return JSON.stringify(JSON.parse(input.toString('utf-8')))
             }
+          },
+          {
+            context: path.join(__dirname, '../src/renderer/helpers/player/tv-solver'),
+            from: 'LICENSE-*.txt',
+            to: 'static/licenses/smarttube-tv'
           }
         ]
   },
   module: {
     rules: [
+      {
+        resourceQuery: /tvSolverSource/,
+        type: 'asset/source'
+      },
       {
         test: /\.vue$/,
         loader: 'vue-loader',

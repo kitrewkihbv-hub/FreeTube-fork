@@ -47,6 +47,7 @@ const IpcChannels = {
   SET_INVIDIOUS_AUTHORIZATION: 'set-invidious-authorization',
 
   GENERATE_PO_TOKEN: 'generate-po-token',
+  GENERATE_TV_PO_TOKEN: 'generate-tv-po-token',
 
   ACCOUNT_GET_STATE: 'account-get-state',
   ACCOUNT_GET_TOKENS: 'account-get-tokens',

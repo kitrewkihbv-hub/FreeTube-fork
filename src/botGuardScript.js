@@ -13,10 +13,45 @@ import { WebPoMinter } from 'bgutils-js/webpo'
  * @param {object} ytConfig
  * @param {boolean} forceNewChallenge
  * @param {boolean} mintVisitorFirst
+ * @param {object|undefined} tvSession
  */
-export default async function (videoId, context, initialAttestationData, ytConfig, forceNewChallenge = false, mintVisitorFirst = false) {
+export default async function (videoId, context, initialAttestationData, ytConfig, forceNewChallenge = false, mintVisitorFirst = false, tvSession = undefined) {
   let poStage = 'attestation'
   try {
+    // The TV challenge renderer has no network access. The main process
+    // supplies the validated challenge/interpreter and makes GenerateIT after
+    // snapshot; the second call mints for the paired living-room ID.
+    if (tvSession !== undefined) {
+      if (!tvSession || tvSession.kind !== 'tv-session') throw new Error('Invalid TV proof configuration')
+      if (tvSession.phase === 'snapshot') {
+        const bg = tvSession.challenge?.bgChallenge
+        if (!bg || typeof bg.program !== 'string' || typeof bg.globalName !== 'string' ||
+          typeof tvSession.interpreter !== 'string' || !tvSession.interpreter) throw new Error('Invalid TV challenge')
+        poStage = 'interpreter-execute'
+        window.yt = { config_: {} }
+        // eslint-disable-next-line no-new-func
+        new Function(tvSession.interpreter)()
+        poStage = 'botguard-create'
+        const guard = await BotGuardClient.create({ program: bg.program, globalName: bg.globalName, globalObject: window })
+        const signal = []
+        poStage = 'botguard-snapshot'
+        const snapshot = await guard.snapshot({ webPoSignalOutput: signal }, 10_000)
+        if (typeof snapshot !== 'string' || !snapshot) throw new Error('Invalid TV challenge snapshot')
+        window.__ftTvProofSignal = signal
+        return snapshot
+      }
+      if (tvSession.phase === 'mint') {
+        if (typeof tvSession.integrityToken !== 'string' || !tvSession.integrityToken ||
+          typeof tvSession.livingRoomId !== 'string' || !tvSession.livingRoomId || !Array.isArray(window.__ftTvProofSignal)) throw new Error('Invalid TV proof configuration')
+        poStage = 'webpo-mint'
+        const minter = await WebPoMinter.create({ integrityToken: tvSession.integrityToken }, window.__ftTvProofSignal)
+        const token = await minter.mintAsWebsafeString(tvSession.livingRoomId)
+        window.__ftTvProofSignal = undefined
+        if (typeof token !== 'string' || !token) throw new Error('BotGuard returned an empty proof token')
+        return token
+      }
+      throw new Error('Invalid TV proof configuration')
+    }
     const requestKey = 'O43z0dpjhgX20SCx4KAo'
 
     let challengeData = initialAttestationData.R

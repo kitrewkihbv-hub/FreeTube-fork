@@ -1,0 +1,35 @@
+# Offline macOS validation only: no release and no live YouTube credentials.
+name: Mac TV Playback Validation
+on:
+  push:
+    branches: [arena/64591193-freetube-with-account]
+    paths: [.github/workflows/mac-tv-validation.yml]
+permissions: {}
+jobs:
+  validation:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11
+          cache: false
+      - name: Install and test offline playback contracts
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          for test in tests/*.cjs; do node "$test"; done
+          pnpm run pack
+      - name: Smoke test isolated proof windows on macOS
+        run: |
+          set -euo pipefail
+          pnpm exec webpack --config _scripts/electron-proof-smoke.config.cjs
+          pnpm exec electron .cache/electron-proof-smoke/main.cjs

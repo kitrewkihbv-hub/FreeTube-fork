@@ -646,7 +646,10 @@ export function manifestPreprocessorTXml(mpdNode) {
 }
 
 /** @type {shaka.extern.RequestFilter} */
-export function requestFilter(type, request, _context) {
+export function requestFilter(type, request, _context, tvDirect = false) {
+  // TV direct playback uses ordinary byte-range GETs, like a native media
+  // client. Leave the existing Web/SABR request handling unchanged.
+  if (tvDirect) return
   if (type === RequestType.SEGMENT) {
     const url = new URL(request.uris[0])
 

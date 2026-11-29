@@ -34,6 +34,10 @@ const proxied = { uris: ['https://invidious.example/videoplayback?x=1'], headers
 ctx.requestFilter(1, proxied)
 assert.equal(proxied.uris[0], 'https://invidious.example/videoplayback?x=1')
 assert.equal(proxied.headers.Range, 'bytes=0-1')
+const tv = { uris: [url], method: 'GET', headers: { Range: 'bytes=10-19' } }
+ctx.requestFilter(1, tv, null, true)
+ctx.requestFilter(1, tv, null, true)
+assert.equal(tv.method, 'GET'); assert.equal(tv.uris[0], url); assert.equal(tv.headers.Range, 'bytes=10-19')
 const component = fs.readFileSync('src/renderer/components/FtShakaVideoPlayer/FtShakaVideoPlayer.vue', 'utf8')
 const start = component.indexOf('  // Allow shaka-player to retry on potentially recoverable network errors')
 const end = component.indexOf('\n  logShakaError(', start)
