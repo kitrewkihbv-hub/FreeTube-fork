@@ -282,7 +282,14 @@ async function internalGenerateTvPoToken(proxyUrl) {
     window.webContents.on('will-navigate', event => event.preventDefault())
     window.webContents.on('will-redirect', event => event.preventDefault())
     stage = 'tv-window-load'
-    await boundProofOperation(() => window.loadURL(TV_PROOF_PAGE_URL), 8000)
+    try {
+      await boundProofOperation(() => window.loadURL(TV_PROOF_PAGE_URL), 8000)
+    } catch (error) {
+      const knownCodes = ['ERR_FAILED', 'ERR_ABORTED', 'ERR_BLOCKED_BY_CLIENT', 'ERR_BLOCKED_BY_RESPONSE', 'ERR_INVALID_RESPONSE', 'ERR_UNKNOWN_URL_SCHEME']
+      const code = String(error?.message || '').match(/\bERR_[A-Z_]+\b/)?.[0]
+      console.warn(`[PO-Token] stage=tv-window-load-detail; code=${knownCodes.includes(code) ? code : 'other'}`)
+      throw error
+    }
     const execute = async (data, timeout) => {
       const args = ['', {}, {}, {}, false, false, data].map(value => JSON.stringify(value)).join(',')
       const script = cachedScript.replace('FT_PARAMS', () => args)
