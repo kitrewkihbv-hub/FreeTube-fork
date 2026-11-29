@@ -39,3 +39,14 @@ jobs:
             grep -E '\[PO-Token\]|proof window smoke failed|Proof window smoke timed out' "$RUNNER_TEMP/tv-smoke.log" | tail -5 | while IFS= read -r line; do echo "::error::$line"; done || true
             exit 1
           fi
+      - name: Test TV solver in a real sandboxed iframe
+        run: |
+          set -euo pipefail
+          pnpm exec webpack --config _scripts/electron-tv-solver-smoke.config.cjs
+          if pnpm exec electron .cache/electron-tv-solver-smoke/main.cjs > "$RUNNER_TEMP/tv-solver.log" 2>&1; then
+            cat "$RUNNER_TEMP/tv-solver.log"
+          else
+            cat "$RUNNER_TEMP/tv-solver.log"
+            grep -E 'TV solver frame smoke (failed|timed out)' "$RUNNER_TEMP/tv-solver.log" | tail -5 | while IFS= read -r line; do echo "::error::$line"; done || true
+            exit 1
+          fi

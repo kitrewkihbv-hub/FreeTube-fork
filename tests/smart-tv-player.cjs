@@ -16,6 +16,15 @@ const solve = input => vm.runInNewContext(`${solverSource}\nJSON.stringify(jsc($
   assert.throws(() => tvPlayerScriptUrl('https://www.youtube.com.evil.example/s/player/hash/tv-player-es6-tcl.vflset/tv-player-es6-tcl.js'), /Untrusted/)
   assert.equal(timestampFromPlayer(source), 12345001)
   assert.throws(() => timestampFromPlayer('no timestamp'), /timestamp/)
+  // A real iframe's location is a browser navigation setter, unlike a plain
+  // Node VM global. The solver must not assign it or reload its own frame.
+  const browserGlobal = { URL, document: {} }
+  Object.defineProperty(browserGlobal, 'location', { get: () => ({ href: 'data:text/html,frame' }), set: () => { throw new Error('frame navigation attempted') } })
+  browserGlobal.window = browserGlobal
+  const browserContext = vm.createContext(browserGlobal)
+  vm.runInContext(solverSource, browserContext)
+  const browserResult = browserContext.jsc({ type: 'player', player: source, requests: [{ type: 'n', challenges: ['abcdef'] }] })
+  assert.equal(browserResult.responses[0].data.abcdef, 'fedcba')
   const player = await createTvPlayer({ source, response: data, proof, clientVersion: SMART_TV_VERSION, solve: input => JSON.parse(solve(input)) })
   const url = new URL(await player.decipher(data.streamingData.adaptiveFormats[0].url))
   assert.equal(url.searchParams.get('n'), 'fedcba'); assert.equal(url.searchParams.get('pot'), proof.poToken); assert.equal(url.searchParams.get('cver'), SMART_TV_VERSION)
