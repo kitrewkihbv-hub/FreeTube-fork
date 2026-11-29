@@ -51,6 +51,8 @@ jobs:
           set -euo pipefail
           pnpm exec webpack --config _scripts/electron-tv-solver-smoke.config.cjs
           pnpm exec electron .cache/electron-tv-solver-smoke/main.cjs
+      - name: Smoke-test filtered playback diagnostics on macOS
+        run: pnpm exec electron _scripts/electron-playback-diagnostics-smoke.cjs
       - name: Smoke-test synthetic DASH playback on macOS
         run: |
           set -euo pipefail
@@ -95,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 52 is a test build for the reported YouTube playback and proof failure; it has not been verified against live YouTube. Since Build 51 it adds TV-origin proof-window changes, Samsung and downgraded TV fallback paths, and better bounded diagnostic categories. TV discovery and attestation have been aligned more closely with the inspected SmartTube source, but YouTube may reject any client or proof. This is not the Android SmartTube app or a complete SmartTube port.
+          Experimental Build 53 is a test build for the reported YouTube playback and proof failure; it has not been verified against live YouTube. The Web homepage proof now executes in a network-disabled sandbox and performs its anonymous integrity request in the main process, removing the cross-origin renderer request that may have caused Build 52’s integrity network error. The actual cause is unconfirmed and the later legacy navigation errors are not known to be fixed. An opt-in MACTUBE_DIAGNOSTICS=1 environment flag forwards only fixed, allowlisted source and 403 diagnostics to Terminal; it does not forward arbitrary renderer logs. TV discovery and attestation have been aligned more closely with the inspected SmartTube source, but YouTube may reject any client or proof. This is not the Android SmartTube app or a complete SmartTube port.
 
           The downgraded TV path can use a signed-in session only for its exact YouTube player endpoint, with a bounded refresh and sign-out checks. Account-restricted playback remains unverified. TV SABR-only, live and upcoming content use existing fallbacks; original audio preference depends on metadata. Optional account watch reporting is best-effort and may not work.
 
@@ -113,7 +115,7 @@ jobs:
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-52 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-52)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-53 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-53)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -133,7 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-52 --pattern '*.zip' --dir assets
+          gh release download mac-build-53 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -161,4 +163,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-52 --draft=false
+        run: gh release edit mac-build-53 --draft=false
