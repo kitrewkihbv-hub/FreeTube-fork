@@ -14,9 +14,7 @@ for (const message of [
   '[TV-Playback] recovery=existing-dash',
   '[TV-Playback] legacy-codec=probably',
   '[TV-Playback] source=direct-fallback; unavailable',
-  '[TV-Playback] source=web; fallback',
-  '[TV-Playback] source=web; preferred',
-  '[TV-Playback] recovery=smart-after-web'
+  '[TV-Playback] source=web; fallback'
 ]) assert.equal(safePlaybackDiagnostic(message), message)
 for (const message of [
   '[TV-Playback] source=tv-session; selected https://example.test/?token=secret',

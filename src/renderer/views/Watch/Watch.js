@@ -44,7 +44,6 @@ import {
 import { sortCaptions } from '../../helpers/player/utils'
 import { MANIFEST_TYPE_SABR } from '../../helpers/player/SabrManifestParser'
 import { withPlaybackTimeout } from '../../helpers/player/smartPlayback.cjs'
-import { chooseWebFirst } from '../../helpers/player/webFirstPlayback.cjs'
 import { isDirectDashFormat, hasDirectDashPair } from '../../helpers/player/directDashRecovery.cjs'
 import { isGoogleVideoDirect } from '../../helpers/player/directClientSelection.cjs'
 import { useI18n } from 'vue-i18n'
@@ -65,8 +64,6 @@ import { useI18n } from 'vue-i18n'
 
 const MANIFEST_TYPE_DASH = 'application/dash+xml'
 const MANIFEST_TYPE_HLS = 'application/x-mpegurl'
-// Internal recovery marker; converted back to stage 0 before Smart selection.
-const SMART_AFTER_WEB_STAGE = 102
 const UNAVAILABLE_VIDEO_THUMBNAILS = {
   light: 'https://www.youtube.com/img/desktop/unavailable/unavailable_video.png',
   dark: 'https://www.youtube.com/img/desktop/unavailable/unavailable_video_dark_theme.png'
@@ -207,7 +204,6 @@ export default defineComponent({
 
       isReloadingView: false,
       selectedPlayer: 'web',
-      webFirst: false,
       smartDirect: false,
       smartNextStage: 0,
       sabrRecoveryVideoId: null,
@@ -507,7 +503,6 @@ export default defineComponent({
       this.musicPlaying = false
       this.musicCurrentTime = 0
       this.selectedPlayer = 'web'
-      this.webFirst = false
       this.smartDirect = false
       this.smartNextStage = 0
       this.isLoading = true
@@ -657,23 +652,13 @@ export default defineComponent({
       }
       onProgress('player')
       try {
-        // Try the Web/SABR path first for ordinary videos when enabled. If it
-        // cannot supply a playable response, retain the signed-in TV pipeline.
-        // Recovery from a failed Web player bypasses Web-first exactly once.
-        const afterWebFailure = playerFallbackStage === SMART_AFTER_WEB_STAGE
-        if (afterWebFailure) playerFallbackStage = 0
+        // Settings changes apply on the next video/player reload, not mid-stream.
         const videoInfo = await withPlaybackTimeout(
-          () => chooseWebFirst({
-            enabled: process.env.IS_ELECTRON && this.enableSabr && playerFallbackStage === 0 && !afterWebFailure && !tryDirectRecovery && this.activeFormat !== 'legacy',
-            tryWeb: () => getLocalVideoInfo(requestedVideoId, { playerFallbackStage: 0, enableSabr: true, smartPlayback: false, onProgress }),
-            trySmart: () => getLocalVideoInfo(requestedVideoId, { playerFallbackStage, enableSabr: this.enableSabr, smartPlayback: true, onProgress }),
-            isCurrent,
-          }),
-          240000
+          () => getLocalVideoInfo(requestedVideoId, { playerFallbackStage, enableSabr: this.enableSabr, smartPlayback: true, onProgress }),
+          180000
         )
         if (!isCurrent()) return
         const enableSabr = videoInfo.smartDirect ? false : this.enableSabr
-        this.webFirst = !!videoInfo.webFirst
         this.smartDirect = !!videoInfo.smartDirect
         this.smartNextStage = videoInfo.smartNextStage ?? 0
         this.sabrPlaybackEnabled = enableSabr
@@ -1828,10 +1813,6 @@ export default defineComponent({
           // shaka-player will keep trying until the internet connection returns and resume playback automatically when it does
           return
         }
-        if (this.webFirst && navigator.onLine) {
-          this.queueSmartAfterWeb()
-          return
-        }
       } else if (error.code === Code.BAD_HTTP_STATUS) {
         switch (error.data[1]) {
           case 429:
@@ -1845,10 +1826,6 @@ export default defineComponent({
             const source = sources.includes(this.selectedPlayer) ? this.selectedPlayer : 'other'
             console.warn(`[TV-Playback] media=403; source=${source}; loaded=${this.videoPlayerLoaded === true}`)
             this.handleWatchProgressAutoSaveWhenProgressEnabled()
-            if (this.webFirst) {
-              this.queueSmartAfterWeb()
-              return
-            }
 
             // In direct mode, try the next anonymous client after a media 403.
             if (!this.sabrPlaybackEnabled && this.videoPlayerLoaded && !this.isReloadingView && !this.sabrRecoveryPending &&
@@ -1905,10 +1882,6 @@ export default defineComponent({
         const format = ['dash', 'legacy', 'audio'].includes(this.activeFormat) ? this.activeFormat : 'other'
         console.warn(`[TV-Playback] media=video-error; code=${mediaCode}; format=${format}; loaded=${this.videoPlayerLoaded === true}`)
         if (mediaCode === 1 || (mediaCode === 2 && !navigator.onLine)) return
-        if (this.webFirst) {
-          this.queueSmartAfterWeb()
-          return
-        }
         // Keep the current authenticated response if it also produced a DASH
         // manifest. A native progressive failure does not prove DASH will fail.
         if (this.smartDirect && this.activeFormat === 'legacy' && this.manifestSrc && this.manifestMimeType === MANIFEST_TYPE_DASH) {
@@ -2328,16 +2301,6 @@ export default defineComponent({
       await this.reloadView()
     }, 1000),
 
-    queueSmartAfterWeb() {
-      if (this.sabrRecoveryVideoId === this.videoId && this.sabrRecoveryAttempts >= 2) {
-        this.errorMessage = 'Playback could not recover. Please reload the video.'
-        return
-      }
-      console.warn('[TV-Playback] recovery=smart-after-web')
-      this.pendingMediaRecovery = { videoId: this.videoId, stage: SMART_AFTER_WEB_STAGE }
-      this.flushPendingMediaRecovery()
-    },
-
     flushPendingMediaRecovery() {
       if (this.isReloadingView || this.sabrRecoveryPending || !this.pendingMediaRecovery) return
       const pending = this.pendingMediaRecovery
@@ -2347,18 +2310,7 @@ export default defineComponent({
     },
 
     async onSabrReloadRequested(playerFallbackStage = 0, reason = '') {
-      if (this.$route.params.id !== this.videoId) return
-      // If Web SABR requested a reload, retry the Smart path rather than
-      // immediately selecting the same failing Web-first path again.
-      if (this.webFirst && playerFallbackStage === 0) {
-        if (this.isReloadingView || this.sabrRecoveryPending) {
-          this.queueSmartAfterWeb()
-          return
-        }
-        playerFallbackStage = SMART_AFTER_WEB_STAGE
-        reason = 'media'
-      }
-      if (this.isReloadingView || this.sabrRecoveryPending) return
+      if (this.isReloadingView || this.sabrRecoveryPending || this.$route.params.id !== this.videoId) return
       const player = this.$refs.player
       if (!player) return
       if (this.sabrRecoveryVideoId !== this.videoId) {

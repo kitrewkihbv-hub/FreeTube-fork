@@ -1,4 +1,4 @@
-# Offline macOS validation of Web-first selection, Smart fallback and synthetic media; no live YouTube credentials.
+# Offline macOS validation of Smart direct requests, bounded fallback and synthetic media; no live YouTube credentials.
 name: Mac TV Playback Validation
 on:
   push:
