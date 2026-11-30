@@ -49,6 +49,9 @@ app.whenReady().then(async () => {
     if (req.url === '/') { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end(html) }
     else if (req.url === '/shaka.js') { res.writeHead(200, { 'Content-Type': 'application/javascript' }); res.end(shaka) }
     else if (req.url === '/manifest.mpd') { res.writeHead(200, { 'Content-Type': 'application/dash+xml' }); res.end(manifest) }
+    // Direct progressive playback uses the native media element, which may
+    // report a rejected response as VIDEO_ERROR rather than BAD_HTTP_STATUS.
+    else if (req.url === '/rejected.mp4') { res.writeHead(403, { 'Content-Type': 'video/mp4' }); res.end() }
     else if (req.url === '/reject-next' && req.method === 'POST') { rejectNextSegment = true; res.writeHead(204); res.end() }
     else { res.writeHead(404); res.end() }
   })
@@ -84,11 +87,20 @@ app.whenReady().then(async () => {
     await video.play();
     await wait(() => video.currentTime > before + 1);
     const restored = video.currentTime > before;
+    await player.unload();
+    let mediaCode = 0;
+    player.addEventListener('error', event => { if (event.detail.code === shaka.util.Error.Code.VIDEO_ERROR) mediaCode = event.detail.data[0] || -1 });
+    try { await player.load('/rejected.mp4', 0, 'video/mp4') } catch (error) { if (error.code === shaka.util.Error.Code.VIDEO_ERROR) mediaCode = error.data[0] || -1 }
+    await wait(() => mediaCode !== 0);
+    await player.unload();
+    await player.load('/manifest.mpd', before);
+    await video.play();
+    await wait(() => video.currentTime > before + 1);
     await player.destroy();
-    return { restored };
+    return { restored, mediaCode };
   })()`)
-  if (!result.restored || !rejected || rangeRequests < 4 || wrongRequests) throw Error(`Media checkpoints failed: recovered=${!!result.restored}; rejected=${rejected}; ranges=${rangeRequests}; invalid=${wrongRequests}`)
-  console.log('Synthetic Electron/Shaka DASH playback, seek, progress and injected 403 recovery passed; no live YouTube.')
+  if (!result.restored || !result.mediaCode || !rejected || rangeRequests < 4 || wrongRequests) throw Error(`Media checkpoints failed: recovered=${!!result.restored}; media-error=${!!result.mediaCode}; rejected=${rejected}; ranges=${rangeRequests}; invalid=${wrongRequests}`)
+  console.log('Synthetic Electron/Shaka DASH playback, seeking, 403 and native VIDEO_ERROR recovery passed; no live YouTube.')
   browser.destroy(); server.close(); clearTimeout(watchdog); app.exit(0)
 }).catch(error => {
   console.error(`Synthetic media smoke failed: ${String(error?.message || 'unknown').replace(/https?:\/\/\S+/g, '<url>')}`)

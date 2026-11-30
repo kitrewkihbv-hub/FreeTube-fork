@@ -8,6 +8,7 @@ const fixed = [
   /^\[TV-Playback\] source=(?:direct-fallback|direct); (?:not-selected|unavailable|disabled)$/,
   /^\[TV-Playback\] source=web; fallback$/,
   new RegExp(`^\\[TV-Playback\\] media=403; source=${sources}; loaded=(?:true|false)$`),
+  /^\[TV-Playback\] media=video-error; code=(?:1|2|3|4|unknown); format=(?:dash|legacy|audio|other); loaded=(?:true|false)$/,
   /^\[TV-Playback\] (?:source=(?:tv-session|tv-samsung|tv-downgraded); )?stage=(?:proof|discovery|player-script|player-request|decipher|details); (?:unavailable|incomplete)$/
 ]
 function safePlaybackDiagnostic(message) {

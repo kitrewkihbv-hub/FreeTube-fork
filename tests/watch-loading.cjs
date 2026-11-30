@@ -62,7 +62,7 @@ async function testQueuedRouteChange() {
   const first = new Promise(resolve => { finish = resolve })
   const view = {
     isReloadingView: false, pendingRouteReload: false, $route: { params: { id: 'first-video' } }, $refs: {},
-    handleRouteChange() {}, resetVideoState() {}, checkIfTimestamp() {}, checkIfPlaylist() {}, setViewingModeOnRouteChange() {},
+    handleRouteChange() {}, resetVideoState() {}, checkIfTimestamp() {}, checkIfPlaylist() {}, setViewingModeOnRouteChange() {}, flushPendingMediaRecovery() {},
     backendPreference: 'local', getVideoInformationLocal() { requests++; return requests === 1 ? first : Promise.resolve() }
   }
   view.reloadView = (...args) => method.call(view, ...args)

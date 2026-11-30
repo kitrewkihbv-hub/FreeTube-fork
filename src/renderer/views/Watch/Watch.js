@@ -213,6 +213,7 @@ export default defineComponent({
       sabrRecoveryDeferred: false,
       sabrRecoveryDeferredStage: 0,
       sabrRecoveryDeferredReason: '',
+      pendingMediaRecovery: null,
       sabrPlaybackEnabled: true,
       sabrResumeVideoId: null,
     }
@@ -386,6 +387,7 @@ export default defineComponent({
     async $route() {
       if (this.$route.params.id !== this.videoId) {
         this.sabrRecoveryDeferred = false
+        this.pendingMediaRecovery = null
         this.sabrResumeVideoId = null
         this.watchRecoveryReason = ''
       }
@@ -490,6 +492,7 @@ export default defineComponent({
           this.pendingRouteReload = false
           await this.reloadView()
         }
+        this.flushPendingMediaRecovery()
       }
     },
 
@@ -1868,6 +1871,25 @@ export default defineComponent({
           }
         }
       } else if (error.code === Code.VIDEO_ERROR) {
+        // Shaka's VIDEO_ERROR wraps the HTML media element's error. Log only
+        // its standardized numeric code; the accompanying browser message can
+        // contain a URL and must not be forwarded.
+        const mediaCode = [1, 2, 3, 4].includes(error.data?.[0]) ? error.data[0] : 'unknown'
+        const format = ['dash', 'legacy', 'audio'].includes(this.activeFormat) ? this.activeFormat : 'other'
+        console.warn(`[TV-Playback] media=video-error; code=${mediaCode}; format=${format}; loaded=${this.videoPlayerLoaded === true}`)
+        if (mediaCode === 1 || (mediaCode === 2 && !navigator.onLine)) return
+        if (this.smartDirect && Number.isInteger(this.smartNextStage) && this.smartNextStage > 0) {
+          this.handleWatchProgressAutoSaveWhenProgressEnabled()
+          if (this.sabrRecoveryVideoId === this.videoId && this.sabrRecoveryAttempts >= 2) {
+            this.errorMessage = '[VIDEO_ERROR] Playback could not recover. Please reload the video.'
+            return
+          }
+          // An error can arrive while reloadView is still unwinding. Queue it
+          // once and drain only after the current reload and route change end.
+          this.pendingMediaRecovery = { videoId: this.videoId, stage: this.smartNextStage }
+          this.flushPendingMediaRecovery()
+          return
+        }
         if (this.activeFormat === 'legacy') {
           if (new Date() > this.streamingDataExpiryDate) {
             this.handleWatchProgressAutoSaveWhenProgressEnabled()
@@ -2260,12 +2282,21 @@ export default defineComponent({
 
     onManualReloadRequested: throttle(async function () {
       this.sabrRecoveryAttempts = 0
+      this.pendingMediaRecovery = null
       this.sabrRecoveryDeferred = false
       this.sabrResumeVideoId = null
       this.watchRecoveryReason = ''
       await this.saveWatchProgressForReload()
       await this.reloadView()
     }, 1000),
+
+    flushPendingMediaRecovery() {
+      if (this.isReloadingView || this.sabrRecoveryPending || !this.pendingMediaRecovery) return
+      const pending = this.pendingMediaRecovery
+      this.pendingMediaRecovery = null
+      if (pending.videoId !== this.videoId || this.$route.params.id !== pending.videoId) return
+      this.onSabrReloadRequested(pending.stage, 'media')
+    },
 
     async onSabrReloadRequested(playerFallbackStage = 0, reason = '') {
       if (this.isReloadingView || this.sabrRecoveryPending || this.$route.params.id !== this.videoId) return
@@ -2275,7 +2306,9 @@ export default defineComponent({
         this.sabrRecoveryVideoId = this.videoId
         this.sabrRecoveryAttempts = 0
       }
-      if (player.hasLoaded && player.isPaused()) {
+      // A media-element error may itself pause the player, so waiting for a
+      // play event would strand recovery. Reload it without forcing autoplay.
+      if (reason !== 'media' && player.hasLoaded && player.isPaused()) {
         this.sabrRecoveryDeferred = true
         this.sabrRecoveryDeferredStage = playerFallbackStage
         this.sabrRecoveryDeferredReason = reason === '403' ? '403' : ''
@@ -2302,6 +2335,7 @@ export default defineComponent({
         if (this.$route.params.id === id) showToast('Could not reload playback. Try reloading manually.', 10000)
       } finally {
         this.sabrRecoveryPending = false
+        this.flushPendingMediaRecovery()
       }
     },
 

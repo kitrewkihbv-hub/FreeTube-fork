@@ -98,12 +98,16 @@ async function testWatchRecovery() {
   const toasts = [], calls = []
   const fn = vm.runInNewContext(`({${source.slice(start, end)}})`, { console: { warn() {} }, showToast: text => toasts.push(text) }).onSabrReloadRequested
   let paused = true
-  const view = { videoId: 'abcdefghijk', $route: { params: { id: 'abcdefghijk' } }, $refs: { player: { hasLoaded: true, isPaused: () => paused } }, getTimestamp: () => 59, reloadView: async (...args) => calls.push(args) }
+  const view = { videoId: 'abcdefghijk', $route: { params: { id: 'abcdefghijk' } }, $refs: { player: { hasLoaded: true, isPaused: () => paused } }, getTimestamp: () => 59, reloadView: async (...args) => calls.push(args), flushPendingMediaRecovery() {} }
   await fn.call(view, 1, '403'); assert.equal(view.sabrRecoveryDeferredReason, '403'); assert.equal(view.sabrRecoveryDeferred, true); assert.equal(view.sabrRecoveryDeferredStage, 1); assert.equal(calls.length, 0)
   paused = false
   await fn.call(view, view.sabrRecoveryDeferredStage, view.sabrRecoveryDeferredReason); assert.equal(view.watchRecoveryReason, '403'); await fn.call(view); assert.equal(view.watchRecoveryReason, ''); await fn.call(view)
   assert.deepEqual(calls, [[1, 59], [0, 59]]); assert.equal(toasts.length, 1)
   assert.equal(view.sabrResumeVideoId, view.videoId)
+  view.sabrRecoveryAttempts = 0; paused = true
+  await fn.call(view, 101, 'media')
+  assert.deepEqual(calls.at(-1), [101, 59], 'a media error can reload even if the browser paused it')
+  assert.equal(view.sabrResumeVideoId, null, 'a paused player is not forced to autoplay')
   assert.match(source, /currentSeconds >= this\.sabrRecoveryPosition \+ 60/)
   assert.match(source, /this\.sabrData && this\.videoPlayerLoaded && !this\.isReloadingView/)
   const errStart = source.indexOf('    handlePlayerError: function (error) {')
