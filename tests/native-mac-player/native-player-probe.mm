@@ -69,6 +69,28 @@ static napi_value loadFile(napi_env env, napi_callback_info info) {
   return empty(env);
 }
 
+// Test-only loopback source. Production must have a separate, restrictive URL
+// policy and must never expose this API to an untrusted renderer.
+static napi_value loadLocalHls(napi_env env, napi_callback_info info) {
+  if (!mainThread(env)) return nullptr;
+  if (!player) return fail(env, "Native player not attached");
+  size_t argc = 1; napi_value argv[1]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  size_t length = 0;
+  if (argc != 1 || napi_get_value_string_utf8(env, argv[0], nullptr, 0, &length) != napi_ok || length == 0 || length > 2048) return fail(env, "Expected loopback HLS URL");
+  std::string value(length + 1, '\0');
+  napi_get_value_string_utf8(env, argv[0], value.data(), value.size(), &length);
+  value.resize(length);
+  NSString *raw = [NSString stringWithUTF8String:value.c_str()];
+  NSURLComponents *url = raw ? [NSURLComponents componentsWithString:raw] : nil;
+  if (!url || ![url.scheme isEqualToString:@"http"] || ![url.host isEqualToString:@"127.0.0.1"] ||
+      ![url.path isEqualToString:@"/fixture.m3u8"] || !url.port || url.user || url.password || url.query || url.fragment) {
+    return fail(env, "Untrusted test HLS URL");
+  }
+  [player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url.URL]];
+  [player play];
+  return empty(env);
+}
+
 static napi_value snapshot(napi_env env, napi_callback_info) {
   if (!mainThread(env)) return nullptr;
   if (!player) return fail(env, "Native player not attached");
@@ -105,6 +127,7 @@ static napi_value init(napi_env env, napi_value exports) {
   napi_property_descriptor properties[] = {
     { "attach", nullptr, attach, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "loadFile", nullptr, loadFile, nullptr, nullptr, nullptr, napi_default, nullptr },
+    { "loadLocalHls", nullptr, loadLocalHls, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "snapshot", nullptr, snapshot, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "seek", nullptr, seek, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "pause", nullptr, pause, nullptr, nullptr, nullptr, napi_default, nullptr },

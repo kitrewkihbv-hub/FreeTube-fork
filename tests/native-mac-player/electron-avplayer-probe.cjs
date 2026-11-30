@@ -1,9 +1,13 @@
 // Offline native AVPlayer integration probe. No YouTube, account or real watch view.
 const assert = require('node:assert/strict')
 const path = require('node:path')
+const { createServer } = require('node:http')
+const { readFileSync } = require('node:fs')
 const { app, BrowserWindow } = require('electron')
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const fixture = path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4')
+const bytes = readFileSync(fixture)
+let server
 const watchdog = setTimeout(() => { console.error('Native AVPlayer probe timed out'); app.exit(1) }, 60000)
 app.on('window-all-closed', () => {})
 async function waitFor(predicate, name, timeout = 12000) {
@@ -27,14 +31,39 @@ app.whenReady().then(async () => {
   await waitFor(() => native.snapshot().seconds > 12.25, 'seek')
   native.pause()
   await waitFor(() => native.snapshot().rate === 0, 'pause')
+
+  // One local fragmented-MP4 HLS segment, entirely synthetic and offline.
+  let playlistRequests = 0, mediaRequests = 0
+  const playlist = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="media.mp4",BYTERANGE="791@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${bytes.length - 791}@791\nmedia.mp4\n#EXT-X-ENDLIST\n`
+  server = createServer((req, res) => {
+    if (req.url === '/fixture.m3u8') { playlistRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(playlist); return }
+    if (req.url !== '/media.mp4') { res.writeHead(404); res.end(); return }
+    mediaRequests++
+    const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/)
+    const start = range ? Number(range[1]) : 0
+    const end = range && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1
+    if (start > end || start >= bytes.length) { res.writeHead(416); res.end(); return }
+    res.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, ...(range ? { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` } : {}) })
+    res.end(bytes.subarray(start, end + 1))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  assert.throws(() => native.loadLocalHls('https://example.invalid/fixture.m3u8'), /Untrusted/)
+  native.loadLocalHls(`http://127.0.0.1:${server.address().port}/fixture.m3u8`)
+  await waitFor(() => native.snapshot().status === 1, 'hls-ready', 20000)
+  await waitFor(() => native.snapshot().seconds > 1, 'hls-play', 20000)
+  native.seek(12)
+  await waitFor(() => native.snapshot().seconds > 12.25, 'hls-seek', 20000)
+  assert.ok(playlistRequests > 0 && mediaRequests > 0, 'AVPlayer consumed the local HLS fixture')
   native.destroy()
+  server.close(); server = null
   assert.throws(() => native.snapshot(), /not attached/)
   assert.equal(native.attach(win.getNativeWindowHandle()), true, 'reattach after destroy')
   native.destroy()
   win.destroy(); clearTimeout(watchdog)
-  console.log('Offline Electron native AVPlayer attach, playback, seek, pause and teardown passed; no YouTube.')
+  console.log('Offline Electron native AVPlayer attach, local file and HLS playback, seek, pause and teardown passed; no YouTube.')
   app.exit(0)
 }).catch(error => {
   console.error(`Native AVPlayer probe failed: ${error.message}`)
+  if (server) server.close()
   clearTimeout(watchdog); app.exit(1)
 })

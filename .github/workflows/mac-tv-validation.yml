@@ -33,7 +33,7 @@ jobs:
         run: |
           set -o pipefail
           pnpm exec electron _scripts/electron-playback-diagnostics-smoke.cjs 2>&1 | tee "$RUNNER_TEMP/diagnostic-smoke.log"
-      - name: Probe native AVPlayer integration with offline fixture
+      - name: Probe native AVPlayer integration with offline file and HLS fixtures
         run: |
           set -euo pipefail
           headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
