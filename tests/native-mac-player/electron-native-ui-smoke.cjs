@@ -15,6 +15,7 @@ app.whenReady().then(async () => {
     await wait(() => s.events.some(e => e[0] === 'loaded'), 'loaded');
     if (s.calls.filter(c => c[0] === 'start').length !== 1) throw Error('source request count');
     if (!s.events.some(e => e[0] === 'metadata') || s.calls.some(c => c[0] === 'play')) throw Error('metadata or autoplay');
+    if (!s.calls.some(c => c[0] === 'volume' && c[1] === 1) || !s.calls.some(c => c[0] === 'muted' && c[1] === false)) throw Error('initial sound settings');
     if (!s.calls.some(c => c[0] === 'seek' && c[1] === 6)) throw Error('initial seek');
     const buttons = document.querySelectorAll('button');
     buttons[0].click();

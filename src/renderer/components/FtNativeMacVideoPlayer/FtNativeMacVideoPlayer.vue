@@ -166,10 +166,28 @@ function setCurrentTime(value) {
   if (Number.isFinite(value) && value >= 0) window.ftElectron.controlNativePlayer('seek', value).catch(() => {})
 }
 function seekFromInput(event) { setCurrentTime(Number(event.target.value)) }
-function toggleMuted() { window.ftElectron.controlNativePlayer('muted', !muted.value).catch(() => {}) }
+function storeSetting(key, value) {
+  try { sessionStorage.setItem(key, String(value)) } catch { /* storage can be unavailable */ }
+}
+function initialSound() {
+  try {
+    const stored = sessionStorage.getItem('volume') ?? sessionStorage.getItem('defaultVolume')
+    const value = stored === null ? 1 : Number(stored)
+    return { volume: Number.isFinite(value) && value >= 0 && value <= 1 ? value : 1, muted: sessionStorage.getItem('muted') === 'true' }
+  } catch { return { volume: 1, muted: false } }
+}
+function toggleMuted() {
+  const value = !muted.value
+  muted.value = value
+  storeSetting('muted', value)
+  window.ftElectron.controlNativePlayer('muted', value).catch(() => {})
+}
 function setVolumeFromInput(event) {
   const value = Number(event.target.value)
-  if (Number.isFinite(value)) window.ftElectron.controlNativePlayer('volume', value).catch(() => {})
+  if (!Number.isFinite(value) || value < 0 || value > 1) return
+  volume.value = value
+  storeSetting('volume', value)
+  window.ftElectron.controlNativePlayer('volume', value).catch(() => {})
 }
 async function destroyPlayer() {
   await stop()
@@ -193,6 +211,11 @@ onMounted(async () => {
     if (!active) return
     if (result.status !== 'source-set') { await fail(); return }
     emit('metadata', result.metadata)
+    const sound = initialSound()
+    const volumeResult = await window.ftElectron.controlNativePlayer('volume', sound.volume)
+    const muteResult = await window.ftElectron.controlNativePlayer('muted', sound.muted)
+    if (!active) return
+    if (volumeResult.status !== 'ok' || muteResult.status !== 'ok') { await fail(); return }
     ready = true
     startedAt = Date.now()
     resizeObserver = new ResizeObserver(queueFrame)
