@@ -1,4 +1,4 @@
-# Offline macOS validation of media-error recovery, proof windows, safe diagnostics, and synthetic playback; no live YouTube credentials.
+# Offline macOS validation of media-error recovery and labeled synthetic playback checkpoints; no live YouTube credentials.
 name: Mac TV Playback Validation
 on:
   push:
