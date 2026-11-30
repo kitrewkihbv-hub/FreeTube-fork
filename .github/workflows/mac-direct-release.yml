@@ -97,9 +97,9 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 53 is a test build for the reported YouTube playback and proof failure; it has not been verified against live YouTube. The Web homepage proof now executes in a network-disabled sandbox and performs its anonymous integrity request in the main process, removing the cross-origin renderer request that may have caused Build 52’s integrity network error. The actual cause is unconfirmed and the later legacy navigation errors are not known to be fixed. An opt-in MACTUBE_DIAGNOSTICS=1 environment flag forwards only fixed, allowlisted source and 403 diagnostics to Terminal; it does not forward arbitrary renderer logs. TV discovery and attestation have been aligned more closely with the inspected SmartTube source, but YouTube may reject any client or proof. This is not the Android SmartTube app or a complete SmartTube port.
+          Experimental Build 54 tries a signed-in TV player request first when an account is available, then falls back to anonymous playback if it fails or produces no usable direct formats. A media 403 on an authenticated result triggers one anonymous-only TV pass before other fallbacks. Tokens are confined to YouTube's player endpoint; media and metadata requests are not sent account bearer tokens. This is not an HLS implementation. Signing in does not guarantee access to private or region-restricted videos or prevent 403s.
 
-          The downgraded TV path can use a signed-in session only for its exact YouTube player endpoint, with a bounded refresh and sign-out checks. Account-restricted playback remains unverified. TV SABR-only, live and upcoming content use existing fallbacks; original audio preference depends on metadata. Optional account watch reporting is best-effort and may not work.
+          This build retains the network-isolated Web proof, TV discovery and bounded playback fallbacks from earlier builds. An opt-in MACTUBE_DIAGNOSTICS=1 environment flag forwards only fixed, allowlisted source and 403 diagnostics to Terminal. Live YouTube proof, playback, signed-in video access, and recovery have not been verified; the user's prior playback failures may persist. This is not the Android SmartTube app or a complete SmartTube port.
 
           Synthetic offline tests exercise request serialization, proof and URL challenges, security boundaries, 403 recovery and seek behavior. On macOS, synthetic tests exercise isolated proof windows, the sandboxed solver and local Electron/Shaka DASH seeking and reload; none contacts YouTube or verifies real accounts. A single successful test run does not prove the issue is fixed. Do not share signed stream URLs, tokens, visitor IDs, credentials or unfiltered logs.
 
@@ -115,7 +115,7 @@ jobs:
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-53 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-53)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-54 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-54)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -135,7 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-53 --pattern '*.zip' --dir assets
+          gh release download mac-build-54 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -163,4 +163,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-53 --draft=false
+        run: gh release edit mac-build-54 --draft=false
