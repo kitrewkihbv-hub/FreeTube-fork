@@ -1,4 +1,4 @@
-# Offline macOS validation of legacy-to-DASH recovery and native-media status reporting; no live YouTube credentials.
+# Offline macOS validation of legacy recovery, native status and forced fresh-segment rejection; no live YouTube credentials.
 name: Mac TV Playback Validation
 on:
   push:

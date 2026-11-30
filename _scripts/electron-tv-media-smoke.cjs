@@ -89,7 +89,10 @@ app.whenReady().then(async () => {
     await fetch('/reject-next', { method: 'POST' });
     let failed = false;
     player.addEventListener('error', () => { failed = true });
-    video.currentTime = 25;
+    // Reload forces fresh range requests: a seek alone can hit a buffered
+    // segment and never exercise the intended rejection.
+    await player.unload();
+    try { await player.load('/manifest.mpd', 25) } catch { failed = true }
     await wait(() => failed, 'segment-403');
     await player.unload();
     await player.load('/manifest.mpd', before);
