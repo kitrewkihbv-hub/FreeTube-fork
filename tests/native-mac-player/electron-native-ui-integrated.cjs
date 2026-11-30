@@ -8,7 +8,8 @@ const path = require('node:path')
 const { app, BrowserWindow, ipcMain } = require('electron')
 const { createNativePlaybackRuntime } = require('../../src/main/nativePlaybackRuntime.cjs')
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
-const bytes = readFileSync(path.join(__dirname, '../fixtures/synthetic-playback/video.mp4'))
+const videoBytes = readFileSync(path.join(__dirname, '../fixtures/synthetic-playback/video.mp4'))
+const audioBytes = readFileSync(path.join(__dirname, '../fixtures/synthetic-playback/audio.mp4'))
 const id = 'abcdefghijk'
 const manifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/synthetic'
 let server, win
@@ -20,17 +21,20 @@ async function waitFor(test, label) {
   throw Error(`Timeout: ${label}`)
 }
 app.whenReady().then(async () => {
-  let playlistRequests = 0, mediaRequests = 0, playerRequests = 0
-  const playlist = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="media.mp4",BYTERANGE="791@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${bytes.length - 791}@791\nmedia.mp4\n#EXT-X-ENDLIST\n`
+  let playlistRequests = 0, videoRequests = 0, audioRequests = 0, playerRequests = 0
+  const master = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Synthetic",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=160x90,CODECS="avc1.42c00b,mp4a.40.2",AUDIO="audio"\nvideo.m3u8\n'
+  const mediaPlaylist = (file, bytes, initLength) => `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="${file}",BYTERANGE="${initLength}@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${bytes.length - initLength}@${initLength}\n${file}\n#EXT-X-ENDLIST\n`
   server = createServer((req, res) => {
-    if (req.url === '/fixture.m3u8') { playlistRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(playlist); return }
-    if (req.url !== '/media.mp4') { res.writeHead(404); res.end(); return }
-    mediaRequests++
+    const playlist = req.url === '/fixture.m3u8' ? master : req.url === '/video.m3u8' ? mediaPlaylist('video.mp4', videoBytes, 791) : req.url === '/audio.m3u8' ? mediaPlaylist('audio.mp4', audioBytes, 728) : null
+    if (playlist) { playlistRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(playlist); return }
+    const bytes = req.url === '/video.mp4' ? videoBytes : req.url === '/audio.mp4' ? audioBytes : null
+    if (!bytes) { res.writeHead(404); res.end(); return }
+    if (bytes === videoBytes) videoRequests++; else audioRequests++
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/)
     const start = range ? Number(range[1]) : 0
     const end = range && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1
     if (start > end || start >= bytes.length) { res.writeHead(416); res.end(); return }
-    res.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, ...(range ? { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` } : {}) })
+    res.writeHead(range ? 206 : 200, { 'Content-Type': bytes === videoBytes ? 'video/mp4' : 'audio/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, ...(range ? { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` } : {}) })
     res.end(bytes.subarray(start, end + 1))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -63,7 +67,10 @@ app.whenReady().then(async () => {
   await win.webContents.executeJavaScript('document.querySelector("button").click()')
   await waitFor(() => native.snapshot().seconds > 7, 'play-and-resume-time')
   await waitFor(() => native.hasDecodedFrame(), 'decoded-frame')
-  assert.ok(playlistRequests > 0 && mediaRequests > 0)
+  await waitFor(() => audioRequests > 0, 'audio-media-request')
+  assert.ok(playlistRequests > 0 && videoRequests > 0 && audioRequests > 0, 'AVPlayer requested synthetic video and audio')
+  await win.webContents.executeJavaScript(`(() => { const volume = document.querySelectorAll('input[type=range]')[1]; volume.value = 0.3; volume.dispatchEvent(new Event('input', { bubbles: true })); })()`)
+  await waitFor(() => Math.abs(native.snapshot().volume - 0.3) < 0.01, 'volume')
   await win.webContents.executeJavaScript('document.querySelector("button").click()')
   await waitFor(() => native.snapshot().rate === 0, 'pause')
   await win.webContents.executeJavaScript('window.nativeIntegratedSmoke.unmount()')
