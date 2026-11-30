@@ -2317,9 +2317,10 @@ export default defineComponent({
         this.sabrRecoveryVideoId = this.videoId
         this.sabrRecoveryAttempts = 0
       }
-      // A media-element error may itself pause the player, so waiting for a
-      // play event would strand recovery. Reload it without forcing autoplay.
-      if (reason !== 'media' && player.hasLoaded && player.isPaused()) {
+      // A media error or 403 can itself pause the player. Do not strand its
+      // recovery waiting for another play event; still preserve the paused
+      // state on the replacement player rather than forcing autoplay.
+      if (reason !== 'media' && reason !== '403' && player.hasLoaded && player.isPaused()) {
         this.sabrRecoveryDeferred = true
         this.sabrRecoveryDeferredStage = playerFallbackStage
         this.sabrRecoveryDeferredReason = reason === '403' ? '403' : ''

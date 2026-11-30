@@ -34,11 +34,17 @@ const proxied = { uris: ['https://invidious.example/videoplayback?x=1'], headers
 ctx.requestFilter(1, proxied)
 assert.equal(proxied.uris[0], 'https://invidious.example/videoplayback?x=1')
 assert.equal(proxied.headers.Range, 'bytes=0-1')
-const tv = { uris: [url], method: 'GET', headers: { Range: 'bytes=10-19' } }
-ctx.requestFilter(1, tv, null, true)
-ctx.requestFilter(1, tv, null, true)
-assert.equal(tv.method, 'GET'); assert.equal(tv.uris[0], url); assert.equal(tv.headers.Range, 'bytes=10-19')
+// Every Smart direct source, not just tv-session, must keep byte-range GETs.
+for (const source of ['tv-session', 'tv-samsung', 'tv-downgraded', 'visionos', 'ios', 'android-vr']) {
+  const direct = { uris: [url], method: 'GET', headers: { Range: 'bytes=10-19' } }
+  ctx.requestFilter(1, direct, null, true)
+  ctx.requestFilter(1, direct, null, true)
+  assert.equal(direct.method, 'GET', source); assert.equal(direct.uris[0], url); assert.equal(direct.headers.Range, 'bytes=10-19')
+}
+const watchTemplate = fs.readFileSync('src/renderer/views/Watch/Watch.vue', 'utf8')
+assert.match(watchTemplate, /:direct-media="smartDirect"/, 'the source-wide direct flag reaches the player')
 const component = fs.readFileSync('src/renderer/components/FtShakaVideoPlayer/FtShakaVideoPlayer.vue', 'utf8')
+assert.match(component, /requestFilter\(type, request, context, props\.directMedia\)/)
 const start = component.indexOf('  // Allow shaka-player to retry on potentially recoverable network errors')
 const end = component.indexOf('\n  logShakaError(', start)
 assert.ok(start >= 0 && end > start)
