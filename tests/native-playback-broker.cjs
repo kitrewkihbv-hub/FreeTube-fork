@@ -26,7 +26,14 @@ async function run() {
     start: async (...args) => { calls.push(['start', ...args]); return pending ? pending() : { status: 'source-set' } },
     stop: () => { calls.push(['stop']) }
   }
-  const broker = createNativePlaybackBroker({ session, isAppUrl: url => url.startsWith('app://mactube/'), windowForSender: sender => windows.get(sender) })
+  let nativeState = { status: 1, seconds: 3, duration: 60, rate: 1, volume: 0.5, muted: false, privateUrl: 'https://secret.invalid/' }
+  const adapter = {
+    setFrame: (...values) => { calls.push(['frame', ...values]); return true },
+    play: () => calls.push(['play']), pause: () => calls.push(['pause']),
+    seek: value => calls.push(['seek', value]), setVolume: value => calls.push(['volume', value]),
+    setMuted: value => calls.push(['muted', value]), snapshot: () => nativeState
+  }
+  const broker = createNativePlaybackBroker({ session, adapter, isAppUrl: url => url.startsWith('app://mactube/'), windowForSender: sender => windows.get(sender) })
   const start = event => broker.start(event, id, frame)
   assert.deepEqual(await start({ ...a.event, senderFrame: { url: 'app://mactube/watch' } }), { status: 'denied' }, 'iframe rejected')
   assert.deepEqual(await start({ ...a.event, senderFrame: null }), { status: 'denied' })
@@ -39,6 +46,25 @@ async function run() {
   assert.equal(calls[0][2], nativeHandle, 'native handle comes from the owning BrowserWindow')
   assert.deepEqual(await start(b.event), { status: 'busy' }, 'another window cannot steal the single native view')
   assert.deepEqual(broker.stop(b.event), { status: 'denied' })
+  assert.deepEqual(broker.control(b.event, 'pause'), { status: 'denied' })
+  assert.deepEqual(broker.snapshot(b.event), { status: 'denied' })
+  assert.deepEqual(broker.control(a.event, 'seek', -1), { status: 'invalid-input' })
+  assert.deepEqual(broker.control(a.event, 'seek', Infinity), { status: 'invalid-input' })
+  assert.deepEqual(broker.control(a.event, 'volume', 1.1), { status: 'invalid-input' })
+  assert.deepEqual(broker.control(a.event, 'muted', 'true'), { status: 'invalid-input' })
+  assert.deepEqual(broker.control(a.event, 'frame', { ...frame, width: NaN }), { status: 'invalid-input' })
+  assert.deepEqual(broker.control(a.event, 'loadHls', 'https://evil.invalid'), { status: 'invalid-input' })
+  assert.deepEqual(broker.snapshot(a.event), { status: 'ok', state: { itemStatus: 1, seconds: 3, duration: 60, rate: 1, volume: 0.5, muted: false } })
+  nativeState = { ...nativeState, status: 4 }
+  assert.deepEqual(broker.snapshot(a.event), { status: 'unavailable' })
+  nativeState.status = 1
+  assert.deepEqual(broker.control(a.event, 'frame', frame), { status: 'ok', visible: true })
+  assert.deepEqual(broker.control(a.event, 'seek', 12), { status: 'ok' })
+  assert.deepEqual(broker.control(a.event, 'volume', 0.4), { status: 'ok' })
+  assert.deepEqual(broker.control(a.event, 'muted', true), { status: 'ok' })
+  assert.deepEqual(broker.control(a.event, 'pause'), { status: 'ok' })
+  assert.deepEqual(broker.control(a.event, 'play'), { status: 'ok' })
+  calls.splice(1)
   a.contents.emit('did-start-navigation', null, 'x', false, false)
   assert.equal(calls.length, 1, 'subframe navigation does not release')
   a.contents.emit('did-navigate-in-page', null, 'app://mactube/other', true)

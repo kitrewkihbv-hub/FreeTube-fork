@@ -13,6 +13,11 @@ const IpcChannels = {
   LOCAL_MUSIC_ACTIVE: 'local-music-active',
   LOCAL_PLAYER_STATE: 'local-player-state',
   LOCAL_PLAYER_COMMAND: 'local-player-command',
+  NATIVE_PLAYER_AVAILABLE: 'native-player-available',
+  NATIVE_PLAYER_START: 'native-player-start',
+  NATIVE_PLAYER_STOP: 'native-player-stop',
+  NATIVE_PLAYER_CONTROL: 'native-player-control',
+  NATIVE_PLAYER_SNAPSHOT: 'native-player-snapshot',
   RELAUNCH_REQUEST: 'relaunch-request',
 
   SEARCH_INPUT_HANDLING_READY: 'search-input-handling-ready',

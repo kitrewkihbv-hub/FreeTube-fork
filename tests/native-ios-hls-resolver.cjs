@@ -20,6 +20,12 @@ async function test() {
   let requests = []
   let result = await resolveNativeIosHls(id, { osVersion: '15.6.1', fetch: async (url, init) => { requests.push({ url, init }); return response(playable) } })
   assert.equal(result.manifestUrl, url)
+  assert.deepEqual(result.metadata, { title: '', author: '', channelId: '', duration: 0, familySafe: null, live: false })
+  const detailsResult = await resolveNativeIosHls(id, { fetch: async () => response({ ...playable,
+    videoDetails: { videoId: id, title: 't'.repeat(600), author: 'Example', channelId: 'bad/secret', lengthSeconds: '123', isLiveContent: true },
+    microformat: { playerMicroformatRenderer: { isFamilySafe: true } }
+  }) })
+  assert.deepEqual(detailsResult.metadata, { title: 't'.repeat(500), author: 'Example', channelId: '', duration: 123, familySafe: true, live: true })
   assert.equal(requests.length, 1, 'a single request, no source cycling')
   assert.equal(requests[0].url, PLAYER_URL)
   assert.equal(new URL(PLAYER_URL).origin, 'https://youtubei.googleapis.com')

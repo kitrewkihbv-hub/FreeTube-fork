@@ -4,7 +4,7 @@
 // or media URL. The Electron wiring must supply isAppUrl and windowForSender.
 const { validFrame } = require('./nativeSingleSourceSession.cjs')
 
-function createNativePlaybackBroker({ session, isAppUrl, windowForSender }) {
+function createNativePlaybackBroker({ session, adapter, isAppUrl, windowForSender }) {
   let owner = null
   let sequence = 0
 
@@ -61,7 +61,10 @@ function createNativePlaybackBroker({ session, isAppUrl, windowForSender }) {
         release(current)
         return { status: 'unavailable' }
       }
-      return { status: 'source-set' }
+      current.sourceSet = true
+      if (!result.metadata) return { status: 'source-set' }
+      const { title, author, channelId, duration, familySafe, live } = result.metadata
+      return { status: 'source-set', metadata: { title, author, channelId, duration, familySafe, live } }
     } catch {
       if (owner !== current || sequence !== generation) return { status: 'cancelled' }
       release(current)
@@ -76,6 +79,52 @@ function createNativePlaybackBroker({ session, isAppUrl, windowForSender }) {
     return { status: 'stopped' }
   }
 
-  return { start, stop }
+  function activeFor(event) {
+    const win = windowForEvent(event)
+    return !!(win && owner && owner.win === win && owner.sourceSet === true)
+  }
+
+  function control(event, command, value) {
+    if (!activeFor(event)) return { status: 'denied' }
+    if (!adapter) return { status: 'unavailable' }
+    try {
+      switch (command) {
+        case 'frame':
+          if (!validFrame(value)) return { status: 'invalid-input' }
+          return { status: 'ok', visible: adapter.setFrame(value.x, value.y, value.width, value.height) === true }
+        case 'play': adapter.play(); break
+        case 'pause': adapter.pause(); break
+        case 'seek':
+          if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 604800) return { status: 'invalid-input' }
+          adapter.seek(value)
+          break
+        case 'volume':
+          if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1) return { status: 'invalid-input' }
+          adapter.setVolume(value)
+          break
+        case 'muted':
+          if (typeof value !== 'boolean') return { status: 'invalid-input' }
+          adapter.setMuted(value)
+          break
+        default: return { status: 'invalid-input' }
+      }
+      return { status: 'ok' }
+    } catch { return { status: 'unavailable' } }
+  }
+
+  function snapshot(event) {
+    if (!activeFor(event)) return { status: 'denied' }
+    try {
+      const state = adapter.snapshot()
+      // Return primitives only, never an AVFoundation error or signed URL.
+      if (![0, 1, 2].includes(state?.status) ||
+          !['seconds', 'duration', 'rate', 'volume'].every(key => typeof state[key] === 'number' && Number.isFinite(state[key])) ||
+          state.seconds < 0 || state.duration < 0 || state.volume < 0 || state.volume > 1 ||
+          typeof state.muted !== 'boolean') return { status: 'unavailable' }
+      return { status: 'ok', state: { itemStatus: state.status, seconds: state.seconds, duration: state.duration, rate: state.rate, volume: state.volume, muted: state.muted } }
+    } catch { return { status: 'unavailable' } }
+  }
+
+  return { start, stop, control, snapshot }
 }
 module.exports = { createNativePlaybackBroker }

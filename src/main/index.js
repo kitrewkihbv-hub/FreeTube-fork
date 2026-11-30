@@ -6,6 +6,7 @@ import {
 } from 'electron'
 import path from 'path'
 import cp from 'child_process'
+import { createRequire } from 'node:module'
 
 import {
   IpcChannels,
@@ -36,6 +37,7 @@ import { createMusicControlLifecycle } from './musicControlLifecycle.cjs'
 import { createTitleStatusFile } from './titleStatusFile.cjs'
 import { configureInnertubeHeaders } from './innertubeRequestHeaders.cjs'
 import { createTvPlayerDiscovery } from './tvPlayerDiscovery.cjs'
+import { createNativePlaybackRuntime } from './nativePlaybackRuntime.cjs'
 import { safePlaybackDiagnostic, nativeMediaStatusDiagnostic } from './playbackDiagnosticFilter.cjs'
 import {
   cancelSignIn,
@@ -1434,6 +1436,59 @@ function runApp() {
         window.webContents.send(IpcChannels.NATIVE_THEME_UPDATE, nativeTheme.shouldUseDarkColors)
       }
     })
+  })
+
+  // Experimental and off by default. No renderer-provided native handles,
+  // media URLs, headers or credentials are accepted by this IPC surface.
+  let nativePlaybackBroker = null
+  let nativePlaybackInitializationFailed = false
+  function isNativePlayerCaller(event) {
+    try {
+      const sender = event.sender
+      return !!(sender && !sender.isDestroyed() && event.senderFrame && event.senderFrame === sender.mainFrame &&
+        isFreeTubeUrl(event.senderFrame.url) && isFreeTubeUrl(sender.getURL()) && BrowserWindow.fromWebContents(sender))
+    } catch { return false }
+  }
+  function getNativePlaybackBroker() {
+    if (nativePlaybackBroker) return nativePlaybackBroker
+    if (nativePlaybackInitializationFailed || process.platform !== 'darwin' || !app.isPackaged || process.env.MACTUBE_NATIVE_PLAYER !== '1') return null
+    try {
+      const addonPath = path.join(process.resourcesPath, 'mac-native', 'player.node')
+      if (!existsSync(addonPath)) return null
+      // Resolve exactly one binary from our own Resources, not a renderer path.
+      const loadNative = createRequire(path.join(process.resourcesPath, 'native-loader.cjs'))
+      const native = loadNative(addonPath)
+      // In-memory partition, with cookies omitted and redirects rejected by the
+      // resolver. The account and proof sessions are never passed to it.
+      const isolatedSession = session.fromPartition('native-ios-player-experiment', { cache: false })
+      nativePlaybackBroker = createNativePlaybackRuntime({
+        native,
+        fetch: (url, options) => isolatedSession.fetch(url, options),
+        isAppUrl: isFreeTubeUrl,
+        windowForSender: sender => BrowserWindow.fromWebContents(sender)
+      })
+      return nativePlaybackBroker
+    } catch {
+      nativePlaybackInitializationFailed = true
+      return null
+    }
+  }
+  ipcMain.handle(IpcChannels.NATIVE_PLAYER_AVAILABLE, event => isNativePlayerCaller(event) && !!getNativePlaybackBroker())
+  ipcMain.handle(IpcChannels.NATIVE_PLAYER_START, (event, videoId, frame) => {
+    if (!isNativePlayerCaller(event)) return { status: 'denied' }
+    return getNativePlaybackBroker()?.start(event, videoId, frame) ?? { status: 'unavailable' }
+  })
+  ipcMain.handle(IpcChannels.NATIVE_PLAYER_STOP, event => {
+    if (!isNativePlayerCaller(event)) return { status: 'denied' }
+    return getNativePlaybackBroker()?.stop(event) ?? { status: 'unavailable' }
+  })
+  ipcMain.handle(IpcChannels.NATIVE_PLAYER_CONTROL, (event, command, value) => {
+    if (!isNativePlayerCaller(event)) return { status: 'denied' }
+    return getNativePlaybackBroker()?.control(event, command, value) ?? { status: 'unavailable' }
+  })
+  ipcMain.handle(IpcChannels.NATIVE_PLAYER_SNAPSHOT, event => {
+    if (!isNativePlayerCaller(event)) return { status: 'denied' }
+    return getNativePlaybackBroker()?.snapshot(event) ?? { status: 'unavailable' }
   })
 
   ipcMain.handle(IpcChannels.GENERATE_PO_TOKEN, (event, videoId, context, initialAttestationData, ytConfig) => {

@@ -24,6 +24,22 @@ function isTrustedHlsUrl(value) {
   } catch { return false }
 }
 
+function extractPublicMetadata(data) {
+  const info = data?.videoDetails ?? {}
+  const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : ''
+  const channelId = text(info.channelId, 128)
+  const length = typeof info.lengthSeconds === 'string' && /^\d{1,7}$/.test(info.lengthSeconds) ? Number(info.lengthSeconds) : 0
+  const familySafe = data?.microformat?.playerMicroformatRenderer?.isFamilySafe
+  return {
+    title: text(info.title, 500),
+    author: text(info.author, 500),
+    channelId: /^[A-Za-z0-9_-]{1,128}$/.test(channelId) ? channelId : '',
+    duration: Number.isSafeInteger(length) && length <= 604800 ? length : 0,
+    familySafe: typeof familySafe === 'boolean' ? familySafe : null,
+    live: info.isLiveContent === true
+  }
+}
+
 async function readBoundedResponse(response, signal) {
   const length = response.headers?.get('content-length')
   if (length && (!/^\d+$/.test(length) || Number(length) > MAX_RESPONSE_BYTES)) throw resolverError('response-too-large')
@@ -55,7 +71,7 @@ async function readBoundedResponse(response, signal) {
  * Make exactly one anonymous iOS /player request, selecting only HLS.
  * @param {string} videoId
  * @param {{ fetch: Function, osVersion?: string, signal?: AbortSignal, timeoutMs?: number }} options
- * @returns {Promise<{manifestUrl: string}>} Sensitive URL: do not log it.
+ * @returns {Promise<{manifestUrl: string, metadata: object}>} Sensitive URL: do not log it.
  */
 async function resolveNativeIosHls(videoId, { fetch: request, osVersion = '14.0.0', signal, timeoutMs = 8000 } = {}) {
   if (typeof videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) throw resolverError('invalid-video')
@@ -90,7 +106,7 @@ async function resolveNativeIosHls(videoId, { fetch: request, osVersion = '14.0.
       if (abort.signal.aborted) throw resolverError('cancelled')
       if (data?.playabilityStatus?.status !== 'OK' || data?.videoDetails?.videoId !== videoId ||
           !isTrustedHlsUrl(data?.streamingData?.hlsManifestUrl)) throw resolverError('unavailable')
-      return { manifestUrl: data.streamingData.hlsManifestUrl }
+      return { manifestUrl: data.streamingData.hlsManifestUrl, metadata: extractPublicMetadata(data) }
     })()
     return await Promise.race([operation, interrupted])
   } catch (error) {

@@ -47,7 +47,7 @@ function createNativeSingleSourceSession({ resolve, adapter }) {
       // The adapter must install the source synchronously; readiness and media
       // errors are separate events, not established by assigning an item.
       adapter.load(result.manifestUrl)
-      return { status: 'source-set' }
+      return result.metadata ? { status: 'source-set', metadata: result.metadata } : { status: 'source-set' }
     } catch {
       if (current !== generation || abort.signal.aborted) return { status: 'cancelled' }
       stop()

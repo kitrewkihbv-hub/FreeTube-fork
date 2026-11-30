@@ -1,0 +1,16 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const main = fs.readFileSync('src/main/index.js', 'utf8')
+const preload = fs.readFileSync('src/preload/interface.js', 'utf8')
+const runtime = fs.readFileSync('src/main/nativePlaybackRuntime.cjs', 'utf8')
+assert.match(main, /process\.platform !== 'darwin' \|\| !app\.isPackaged \|\| process\.env\.MACTUBE_NATIVE_PLAYER !== '1'/)
+assert.match(main, /event\.senderFrame === sender\.mainFrame/)
+assert.match(main, /native-ios-player-experiment/)
+assert.match(main, /process\.resourcesPath, 'mac-native', 'player\.node'/)
+for (const channel of ['AVAILABLE', 'START', 'STOP', 'CONTROL', 'SNAPSHOT']) {
+  assert.match(main, new RegExp(`IpcChannels\\.NATIVE_PLAYER_${channel}`))
+  assert.match(preload, new RegExp(`IpcChannels\\.NATIVE_PLAYER_${channel}`))
+}
+assert.match(runtime, /resolveNativeIosHls/)
+assert.doesNotMatch(runtime, /Account|token|cookie/i)
+console.log('Opt-in native IPC and account isolation contracts passed')

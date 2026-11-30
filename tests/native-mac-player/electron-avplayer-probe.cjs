@@ -6,6 +6,7 @@ const { readFileSync } = require('node:fs')
 const { app, BrowserWindow } = require('electron')
 const { resolveNativeIosHls } = require('../../src/main/nativeIosHlsResolver.cjs')
 const { createNativeSingleSourceSession } = require('../../src/main/nativeSingleSourceSession.cjs')
+const { createNativePlaybackRuntime } = require('../../src/main/nativePlaybackRuntime.cjs')
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const fixture = path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4')
 const bytes = readFileSync(fixture)
@@ -105,13 +106,43 @@ app.whenReady().then(async () => {
     }
   })
   const result = await nativeSession.start(fakeId, win.getNativeWindowHandle(), { x: 32, y: 40, width: 320, height: 180 })
-  assert.deepEqual(result, { status: 'source-set' }, 'source set is not a ready/play claim')
+  assert.equal(result.status, 'source-set', 'source set is not a ready/play claim')
   assert.equal(playerRequests, 1, 'one resolver request and no client cycling')
   await waitFor(() => native.snapshot().status === 1, 'session-ready', 20000)
   await waitFor(() => native.snapshot().seconds > 1, 'session-play', 20000)
   await waitFor(() => native.hasDecodedFrame(), 'session-decoded-frame', 20000)
   nativeSession.stop()
   assert.throws(() => native.snapshot(), /not attached/)
+
+  if (typeof native.play === 'function') {
+    // Test the production runtime with fake /player networking and a
+    // loopback-only test adapter, through the same broker used by IPC.
+    let count = 0
+    const fakeNative = {
+      attach: native.attach, setFrame: native.setFrame, play: native.play, pause: native.pause,
+      seek: native.seek, setVolume: native.setVolume, setMuted: native.setMuted,
+      snapshot: native.snapshot, destroy: native.destroy,
+      loadHls: manifest => {
+        assert.equal(manifest, fakeManifest)
+        native.loadLocalHls(`http://127.0.0.1:${server.address().port}/fixture.m3u8`)
+      }
+    }
+    const broker = createNativePlaybackRuntime({ native: fakeNative,
+      isAppUrl: url => url === win.webContents.getURL(), windowForSender: sender => sender === win.webContents ? win : null,
+      fetch: async () => { count++; return new Response(JSON.stringify({ playabilityStatus: { status: 'OK' }, videoDetails: { videoId: fakeId }, streamingData: { hlsManifestUrl: fakeManifest } })) }
+    })
+    const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
+    assert.equal((await broker.start(event, fakeId, { x: 32, y: 40, width: 320, height: 180 })).status, 'source-set')
+    assert.equal(count, 1)
+    await waitFor(() => broker.snapshot(event).state?.itemStatus === 1, 'runtime-ready', 20000)
+    await waitFor(() => broker.snapshot(event).state?.seconds > 1, 'runtime-play', 20000)
+    await waitFor(() => native.hasDecodedFrame(), 'runtime-frame', 20000)
+    assert.deepEqual(broker.control(event, 'pause'), { status: 'ok' })
+    await waitFor(() => broker.snapshot(event).state?.rate === 0, 'runtime-pause')
+    assert.deepEqual(broker.control(event, 'play'), { status: 'ok' })
+    assert.deepEqual(broker.stop(event), { status: 'stopped' })
+    assert.throws(() => native.snapshot(), /not attached/)
+  }
   server.close(); server = null
   assert.equal(native.attach(win.getNativeWindowHandle()), true, 'reattach after destroy')
   native.destroy()

@@ -12,6 +12,13 @@ ipcRenderer.on(IpcChannels.NATIVE_THEME_UPDATE, (_, shouldUseDarkColors) => {
 let currentUpdateSearchInputTextListener
 
 export default {
+  // Opt-in experiment: IDs and geometry only. Media URLs and native handles
+  // are never accepted from, or returned to, the renderer.
+  isNativePlayerAvailable: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_AVAILABLE),
+  startNativePlayer: (videoId, frame) => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_START, videoId, frame),
+  stopNativePlayer: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_STOP),
+  controlNativePlayer: (command, value) => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_CONTROL, command, value),
+  getNativePlayerSnapshot: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_SNAPSHOT),
   /** @param {boolean} active */
   setLocalMusicActive: (active) => ipcRenderer.send(IpcChannels.LOCAL_MUSIC_ACTIVE, active),
   /** @param {{title: string, artist: string, playing: boolean, shuffle: boolean}|null} state */
