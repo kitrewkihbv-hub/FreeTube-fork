@@ -33,6 +33,16 @@ jobs:
         run: |
           set -o pipefail
           pnpm exec electron _scripts/electron-playback-diagnostics-smoke.cjs 2>&1 | tee "$RUNNER_TEMP/diagnostic-smoke.log"
+      - name: Probe native AVPlayer integration with offline fixture
+        run: |
+          set -euo pipefail
+          headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
+          test -f "$headers/node_api.h"
+          mkdir -p .cache/native-player-probe
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_probe \
+            -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia \
+            tests/native-mac-player/native-player-probe.mm -o .cache/native-player-probe/player.node
+          NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
       - name: Probe alternate synthetic TV origin on macOS
         continue-on-error: true
         run: |
