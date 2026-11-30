@@ -36,7 +36,7 @@ import { createMusicControlLifecycle } from './musicControlLifecycle.cjs'
 import { createTitleStatusFile } from './titleStatusFile.cjs'
 import { configureInnertubeHeaders } from './innertubeRequestHeaders.cjs'
 import { createTvPlayerDiscovery } from './tvPlayerDiscovery.cjs'
-import { safePlaybackDiagnostic } from './playbackDiagnosticFilter.cjs'
+import { safePlaybackDiagnostic, nativeMediaStatusDiagnostic } from './playbackDiagnosticFilter.cjs'
 import {
   cancelSignIn,
   ensureValidYouTubeAuth,
@@ -685,6 +685,15 @@ function runApp() {
       value: 'CAI',
       sameSite: 'no_restriction',
     })
+
+    if (process.env.MACTUBE_DIAGNOSTICS === '1') {
+      // Native video loads do not pass through Shaka's network error handler.
+      // Print only a validated numeric status, without URLs or request data.
+      session.defaultSession.webRequest.onCompleted({ urls: ['https://*.googlevideo.com/videoplayback*'], types: ['media'] }, details => {
+        const diagnostic = nativeMediaStatusDiagnostic(details)
+        if (diagnostic) console.warn(diagnostic)
+      })
+    }
 
     const onBeforeSendHeadersRequestFilter = {
       urls: ['https://*/*', 'http://*/*'],

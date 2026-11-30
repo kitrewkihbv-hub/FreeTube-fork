@@ -1549,12 +1549,12 @@ async function setLegacyQuality(playbackPosition = null, previousQuality = undef
   const isPortrait = legacyFormats[0].height > legacyFormats[0].width
 
   let matches = legacyFormats.filter(variant => {
-    return previousQuality === isPortrait ? variant.width : variant.height
+    return previousQuality === (isPortrait ? variant.width : variant.height)
   })
 
   if (matches.length === 0) {
     matches = legacyFormats.filter(variant => {
-      return previousQuality > isPortrait ? variant.width : variant.height
+      return previousQuality > (isPortrait ? variant.width : variant.height)
     })
 
     if (matches.length > 0) {
@@ -1939,6 +1939,8 @@ function registerLegacyQualitySelection() {
     }
 
     activeLegacyFormat.value = event.detail.format
+    const support = video.value.canPlayType(format.mimeType)
+    console.warn(`[TV-Playback] legacy-codec=${support === 'probably' || support === 'maybe' ? support : 'unsupported'}`)
     try {
       await player.load(format.url, playbackPosition, format.mimeType)
     } catch (error) {

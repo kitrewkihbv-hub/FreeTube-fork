@@ -9,7 +9,7 @@ const reload = take('    async reloadView(', '    resetVideoState:')
 const flush = take('    flushPendingMediaRecovery() {', '    async onSabrReloadRequested(')
 const logs = [], calls = []
 const navigator = { onLine: true }
-const ctx = vm.createContext({ shaka: { util: { Error: { Code: { HTTP_ERROR: 1002, BAD_HTTP_STATUS: 1001, VIDEO_ERROR: 3016 } } } }, navigator, console: { warn: x => logs.push(x) }, Date })
+const ctx = vm.createContext({ shaka: { util: { Error: { Code: { HTTP_ERROR: 1002, BAD_HTTP_STATUS: 1001, VIDEO_ERROR: 3016 } } } }, navigator, MANIFEST_TYPE_DASH: 'application/dash+xml', console: { warn: x => logs.push(x) }, Date })
 const methods = vm.runInContext(`({${handler}${reload}${flush}})`, ctx)
 const videoError = code => ({ code: 3016, data: [code, 'SECRET-URL'] })
 const host = {
@@ -22,6 +22,17 @@ const host = {
   handleActiveFormatUnavailable: () => { throw Error('must not fall back to unrelated audio') }
 }
 ;(async () => {
+  host.manifestSrc = 'data:application/dash+xml,synthetic'
+  host.manifestMimeType = 'application/dash+xml'
+  host.enableDashFormat = () => { host.activeFormat = 'dash' }
+  host.handlePlayerError(videoError(4))
+  assert.equal(host.activeFormat, 'dash', 'try existing DASH before abandoning the authenticated candidate')
+  assert.equal(calls.length, 0)
+  assert.match(logs.join('\n'), /recovery=existing-dash/)
+  // DASH failure advances to the next client; it must not cycle to legacy.
+  host.handlePlayerError(videoError(4))
+  assert.deepEqual(calls, [[101, 'media']]); calls.length = 0
+  host.activeFormat = 'legacy'; host.manifestSrc = null
   host.handlePlayerError(videoError(4))
   assert.deepEqual(calls, [[101, 'media']]); assert.equal(host.pendingMediaRecovery, null)
   assert.match(logs.join('\n'), /media=video-error; code=4; format=legacy; loaded=false/)

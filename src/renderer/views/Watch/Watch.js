@@ -1148,6 +1148,10 @@ export default defineComponent({
           this.handleActiveFormatUnavailable()
         }
 
+        if (this.smartDirect) {
+          console.warn(`[TV-Playback] formats; dash=${!!this.manifestSrc && this.manifestMimeType === MANIFEST_TYPE_DASH}; legacy=${this.legacyFormats.length > 0}; initial=${this.activeFormat}`)
+        }
+
         this.isLoading = false
         this.updateTitle()
       } catch (err) {
@@ -1878,6 +1882,13 @@ export default defineComponent({
         const format = ['dash', 'legacy', 'audio'].includes(this.activeFormat) ? this.activeFormat : 'other'
         console.warn(`[TV-Playback] media=video-error; code=${mediaCode}; format=${format}; loaded=${this.videoPlayerLoaded === true}`)
         if (mediaCode === 1 || (mediaCode === 2 && !navigator.onLine)) return
+        // Keep the current authenticated response if it also produced a DASH
+        // manifest. A native progressive failure does not prove DASH will fail.
+        if (this.smartDirect && this.activeFormat === 'legacy' && this.manifestSrc && this.manifestMimeType === MANIFEST_TYPE_DASH) {
+          console.warn('[TV-Playback] recovery=existing-dash')
+          this.enableDashFormat()
+          return
+        }
         if (this.smartDirect && Number.isInteger(this.smartNextStage) && this.smartNextStage > 0) {
           this.handleWatchProgressAutoSaveWhenProgressEnabled()
           if (this.sabrRecoveryVideoId === this.videoId && this.sabrRecoveryAttempts >= 2) {

@@ -6,6 +6,7 @@ const { createServer } = require('node:http')
 const { readFileSync } = require('node:fs')
 const path = require('node:path')
 const { createDowngradedTvPlayer } = require('../src/renderer/helpers/player/tvPlayback.cjs')
+const { nativeMediaStatusDiagnostic } = require('../src/main/playbackDiagnosticFilter.cjs')
 const fixtureDir = path.join(__dirname, '../tests/fixtures/synthetic-playback')
 const videoBytes = readFileSync(path.join(fixtureDir, 'video.mp4'))
 const audioBytes = readFileSync(path.join(fixtureDir, 'audio.mp4'))
@@ -27,6 +28,14 @@ app.whenReady().then(async () => {
   const manifest = await new YT.VideoInfo([{ data }, { data: {} }], tube.actions, 'cpn').toDash()
   if (!manifest.includes('cver=5.20260901')) throw Error('Synthetic manifest client mismatch')
   const isolated = session.fromPartition('tv-media-smoke', { cache: false })
+  let nativeRejectionStatus = null
+  // Exercise Electron's native-media completion event with a local 403. The
+  // substituted CDN URL is synthetic; no YouTube request is made.
+  isolated.webRequest.onCompleted({ urls: ['http://127.0.0.1/*'], types: ['media'] }, details => {
+    if (new URL(details.url).pathname === '/rejected.mp4') {
+      nativeRejectionStatus = nativeMediaStatusDiagnostic({ ...details, url: 'https://r1.googlevideo.com/videoplayback?secret=synthetic' })
+    }
+  })
   let rejectNextSegment = false, rejected = 0, rangeRequests = 0, wrongRequests = 0
   isolated.protocol.handle('https', request => {
     const url = new URL(request.url)
@@ -99,7 +108,7 @@ app.whenReady().then(async () => {
     await player.destroy();
     return { restored, mediaCode };
   })()`)
-  if (!result.restored || !result.mediaCode || !rejected || rangeRequests < 4 || wrongRequests) throw Error(`Media checkpoints failed: recovered=${!!result.restored}; media-error=${!!result.mediaCode}; rejected=${rejected}; ranges=${rangeRequests}; invalid=${wrongRequests}`)
+  if (!result.restored || !result.mediaCode || !rejected || rangeRequests < 4 || wrongRequests || nativeRejectionStatus !== '[TV-Playback] native-media; http=403') throw Error(`Media checkpoints failed: recovered=${!!result.restored}; media-error=${!!result.mediaCode}; rejected=${rejected}; ranges=${rangeRequests}; invalid=${wrongRequests}; native-status=${!!nativeRejectionStatus}`)
   console.log('Synthetic Electron/Shaka DASH playback, seeking, 403 and native VIDEO_ERROR recovery passed; no live YouTube.')
   browser.destroy(); server.close(); clearTimeout(watchdog); app.exit(0)
 }).catch(error => {
