@@ -97,27 +97,19 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 58 tries the existing anonymous Web/SABR player first for ordinary Mac videos when SABR is enabled and legacy format is not explicitly selected. If its response is restricted, incomplete or unavailable, the existing Smart pipeline is tried, including authenticated TV. A Web-first media failure or SABR reload is bounded and falls back to that pipeline. This is an attempt to skip the repeated TV/Samsung/iOS failures observed in Build 57; it does not establish that Web playback, seeking, watch reporting or signed-in-only access will always work. Web playback itself is anonymous; account features and best-effort watch tracking remain separate.
+          Experimental Build 59 retains the Build 57 Smart-first playback order. If the anonymous Web fallback returns YouTube's specific bot-verification restriction, and you are signed in with SABR enabled, it makes one isolated signed-in Web player request. It retains the anonymous result if the account request is rejected or lacks the required SABR shape. This is an experiment: YouTube may reject the TV-device OAuth token or its proof/session pairing. The separate TV CDN 403 is not known to be fixed. Live playback, seeking, sustained playback and recovery remain unverified.
 
-          The server-requested SABR backoff is respected and may still delay playback. SABR-off and explicit legacy preferences retain the prior source order. Live/upcoming or incomplete Web results fall back to the previous selection. This is not HLS. Account bearer tokens are confined to YouTube's player endpoint and are not sent to media requests.
+          The account player request sends the video ID to YouTube with your signed-in identity, even when MacTube's watch-history reporting is disabled. YouTube may record this activity independently. The bearer is restricted to the exact YouTube player endpoint and is not sent to the proof window or CDN; cookies and redirects are disabled for this request. A Web 401 does not automatically reject the account's TV credentials. No passwords, cookies, tokens or unfiltered logs are needed to test this build.
 
-          Opt-in MACTUBE_DIAGNOSTICS=1 forwards only fixed, allowlisted source, format availability, coarse codec support and numeric media errors. It also reports a native CDN media HTTP error status when Electron observes one. It does not report URLs, tokens or response bodies, and an absent status does not prove there was no network failure. Do not share signed URLs, credentials or unfiltered logs.
+          Opt-in MACTUBE_DIAGNOSTICS=1 forwards only fixed, allowlisted source, account-fallback result, format availability, coarse codec support and numeric media errors. It can report a native CDN HTTP error when Electron observes one. It does not report URLs, tokens or response bodies; absence of a status does not prove there was no network failure. Offline tests, production bundling, synthetic macOS Electron/Shaka playback and proof-window checks passed; they do not contact YouTube or validate real accounts.
 
-          Offline tests cover Web-first selection, restricted-response and runtime Smart fallback, request filtering, bounded recovery, privacy, and synthetic macOS Electron/Shaka playback and seeking. They do not contact YouTube or validate real accounts. Live playback, seeking and sustained recovery still require testing. Picture-in-picture remains Chromium's native window; resize behavior and limits on the user's Mac have not been verified.
+          MacTube also includes the existing account, Music and Übersicht features. The optional local Music widget API is unauthenticated while a Music window is active; local programs and websites able to reach local-network services may read or control playback. The Übersicht status file may contain page titles and a thumbnail URL; opening that URL contacts YouTube. Watch-history reporting is best effort and separate from local history.
 
-          The macOS Übersicht title file at /tmp/mactube_np.txt now has a fourth thumbnail URL field and is updated on in-page navigation. PLAYING means the window has a nonempty page title, not necessarily that media is playing. Page titles can be recorded outside Music. Opening the thumbnail URL contacts YouTube. The file is removed on window close or quit when possible.
-
-          Account OAuth now normalizes saved expiration data, refreshes before expiry and retries a 401 once, with bounded account fallback attempts. A persistent 401 can still have other causes, and real-account playback and macOS behavior have not been verified.
-
-          Music now has its own dark music-focused interface and searches YouTube Music for songs and music videos. Its 127.0.0.1:8765 desktop-widget API starts only while a Music window is active and stops after the last Music window leaves. While active the API is unauthenticated and allows all web origins: local programs and websites that can reach local-network services may read what is playing or control playback. Previous and shuffle require a playlist. Captions depend on the video and are not guaranteed lyrics. Music search, playback, and widget integration have not been tested live on a Mac.
-
-          Optional YouTube watch reporting uses the authenticated TV session with tracking URLs supplied by the chosen player (or same-video Web response). Those URLs may be missing, rejected, or ignored, so account history is not guaranteed. Local history remains separate.
-
-          The Mac app bundles and extracted app archives were scanned with ClamAV; a scan cannot guarantee safety. These builds are ad-hoc signed and not notarized by Apple, so Gatekeeper may warn that Apple cannot verify the app. Such a warning is neither proof of malware nor proof of safety. We cannot recommend bypassing Gatekeeper; a warning-free install requires a Developer ID-signed and notarized release.
+          The Mac app bundles and extracted app archives were scanned with ClamAV; a scan cannot guarantee safety. These builds are ad-hoc signed and not notarized by Apple, so Gatekeeper may warn that Apple cannot verify the app. Such a warning is neither proof of malware nor proof of safety. A warning-free install requires a Developer ID-signed and notarized release.
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-58 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-58)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-59 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --prerelease --target "$GITHUB_SHA" --title 'MacTube (mac-build-59)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -137,7 +129,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-58 --pattern '*.zip' --dir assets
+          gh release download mac-build-59 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -165,4 +157,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-58 --draft=false
+        run: gh release edit mac-build-59 --draft=false
