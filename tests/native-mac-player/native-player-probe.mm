@@ -4,12 +4,14 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
+#import <CoreVideo/CoreVideo.h>
 #include <node_api.h>
 #include <cmath>
 #include <string>
 
 static AVPlayerView *view = nil;
 static AVPlayer *player = nil;
+static AVPlayerItemVideoOutput *videoOutput = nil;
 
 static napi_value fail(napi_env env, const char *text) {
   napi_throw_error(env, nullptr, text);
@@ -28,6 +30,16 @@ static void destroyPlayer() {
   view.player = nil;
   view = nil;
   player = nil;
+  videoOutput = nil;
+}
+
+static AVPlayerItem *makeItem(NSURL *url) {
+  AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
+  videoOutput = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
+    (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)
+  }];
+  [item addOutput:videoOutput];
+  return item;
 }
 
 static napi_value attach(napi_env env, napi_callback_info info) {
@@ -43,13 +55,36 @@ static napi_value attach(napi_env env, napi_callback_info info) {
   if (!parent || ![parent isKindOfClass:[NSView class]]) return fail(env, "Native view unavailable");
   destroyPlayer();
   view = [[AVPlayerView alloc] initWithFrame:parent.bounds];
-  view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  view.autoresizingMask = NSViewNotSizable;
+  view.hidden = YES;
   view.controlsStyle = AVPlayerViewControlsStyleFloating;
   player = [[AVPlayer alloc] init];
   player.muted = YES;
   view.player = player;
   [parent addSubview:view positioned:NSWindowAbove relativeTo:nil];
   napi_value result; napi_get_boolean(env, view.superview == parent, &result); return result;
+}
+
+// Top-left coordinates in Electron content-view points. Offscreen or partial
+// frames are hidden rather than covering unrelated MacTube controls.
+static napi_value setFrame(napi_env env, napi_callback_info info) {
+  if (!mainThread(env)) return nullptr;
+  size_t argc = 4; napi_value argv[4]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  double x = 0, y = 0, width = 0, height = 0;
+  double *values[] = { &x, &y, &width, &height };
+  if (!view || !view.superview || argc != 4) return fail(env, "Native player not attached");
+  for (size_t i = 0; i < 4; i++) {
+    if (napi_get_value_double(env, argv[i], values[i]) != napi_ok || !std::isfinite(*values[i]) || std::abs(*values[i]) > 100000) return fail(env, "Invalid native frame");
+  }
+  if (width <= 0 || height <= 0) return fail(env, "Invalid native frame");
+  NSView *parent = view.superview;
+  NSRect bounds = parent.bounds;
+  NSRect target = NSMakeRect(NSMinX(bounds) + x,
+    [parent isFlipped] ? NSMinY(bounds) + y : NSMaxY(bounds) - y - height,
+    width, height);
+  view.hidden = !NSContainsRect(bounds, target);
+  if (!view.hidden) view.frame = target;
+  napi_value visible; napi_get_boolean(env, !view.hidden, &visible); return visible;
 }
 
 static napi_value loadFile(napi_env env, napi_callback_info info) {
@@ -63,7 +98,7 @@ static napi_value loadFile(napi_env env, napi_callback_info info) {
   path.resize(length);
   NSString *file = [NSString stringWithUTF8String:path.c_str()];
   if (!file || ![file isAbsolutePath] || ![[NSFileManager defaultManager] fileExistsAtPath:file]) return fail(env, "Fixture file unavailable");
-  AVPlayerItem *item = [AVPlayerItem playerItemWithURL:[NSURL fileURLWithPath:file]];
+  AVPlayerItem *item = makeItem([NSURL fileURLWithPath:file]);
   [player replaceCurrentItemWithPlayerItem:item];
   [player play];
   return empty(env);
@@ -86,7 +121,7 @@ static napi_value loadLocalHls(napi_env env, napi_callback_info info) {
       ![url.path isEqualToString:@"/fixture.m3u8"] || !url.port || url.user || url.password || url.query || url.fragment) {
     return fail(env, "Untrusted test HLS URL");
   }
-  [player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:url.URL]];
+  [player replaceCurrentItemWithPlayerItem:makeItem(url.URL)];
   [player play];
   return empty(env);
 }
@@ -104,6 +139,23 @@ static napi_value snapshot(napi_env env, napi_callback_info) {
   napi_set_named_property(env, result, "seconds", seconds);
   napi_set_named_property(env, result, "rate", rate);
   return result;
+}
+
+// Confirms decoded frames are available; this does not prove the view is
+// visibly composited or that audio is audible.
+static napi_value hasDecodedFrame(napi_env env, napi_callback_info) {
+  if (!mainThread(env)) return nullptr;
+  if (!player || !videoOutput) return fail(env, "Native player not attached");
+  CMTime time = player.currentTime;
+  bool hasFrame = false;
+  if ([videoOutput hasNewPixelBufferForItemTime:time]) {
+    CVPixelBufferRef buffer = [videoOutput copyPixelBufferForItemTime:time itemTimeForDisplay:nullptr];
+    if (buffer) {
+      hasFrame = CVPixelBufferGetWidth(buffer) > 0 && CVPixelBufferGetHeight(buffer) > 0;
+      CVPixelBufferRelease(buffer);
+    }
+  }
+  napi_value result; napi_get_boolean(env, hasFrame, &result); return result;
 }
 
 static napi_value seek(napi_env env, napi_callback_info info) {
@@ -126,9 +178,11 @@ static napi_value destroy(napi_env env, napi_callback_info) {
 static napi_value init(napi_env env, napi_value exports) {
   napi_property_descriptor properties[] = {
     { "attach", nullptr, attach, nullptr, nullptr, nullptr, napi_default, nullptr },
+    { "setFrame", nullptr, setFrame, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "loadFile", nullptr, loadFile, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "loadLocalHls", nullptr, loadLocalHls, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "snapshot", nullptr, snapshot, nullptr, nullptr, nullptr, napi_default, nullptr },
+    { "hasDecodedFrame", nullptr, hasDecodedFrame, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "seek", nullptr, seek, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "pause", nullptr, pause, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "destroy", nullptr, destroy, nullptr, nullptr, nullptr, napi_default, nullptr }

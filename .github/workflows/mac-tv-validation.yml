@@ -40,7 +40,7 @@ jobs:
           test -f "$headers/node_api.h"
           mkdir -p .cache/native-player-probe
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_probe \
-            -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia \
+            -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             tests/native-mac-player/native-player-probe.mm -o .cache/native-player-probe/player.node
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
       - name: Probe alternate synthetic TV origin on macOS
