@@ -2360,6 +2360,8 @@ function createWatchNextRequestBody(videoId) {
 // A TV session is refreshed once after a media rejection before falling back.
 // This value is outside the legacy client-selector's range.
 const TV_REFRESH_STAGE = 100
+// A signed-in stream that fails at the CDN gets one anonymous TV attempt.
+const TV_ANONYMOUS_STAGE = 101
 
 // A per-video account player is never shared with account browsing or other
 // videos. OAuth can only reach the exact player endpoint, with redirects and
@@ -2387,12 +2389,33 @@ async function createAuthenticatedTvPlayer(clientContext) {
   return { playerTube, generation }
 }
 
-function accountMayHelpPlayback(candidate) {
-  const status = candidate?.data?.playabilityStatus
-  return status?.status === 'LOGIN_REQUIRED' || (status?.status === 'UNPLAYABLE' && /sign in/i.test(status.reason || ''))
+// Prefer a signed-in TV player response only when it provides usable streams
+// for this exact video. Never pass account credentials to media requests.
+// Any account failure or unusable response falls back to the original anonymous
+// client. The caller separately retries anonymously if decoding later fails.
+async function requestSmartTvCandidate(anonymous, body, id, allowAuthenticated) {
+  if (allowAuthenticated) {
+    try {
+      const authenticated = await createAuthenticatedTvPlayer(anonymous.session.context.client)
+      if (authenticated) {
+        const candidate = await withPlaybackTimeout(() => authenticated.playerTube.session.actions.execute('/player', body), 8000)
+        const details = candidate?.data?.videoDetails
+        if (authenticated.generation === accountSessionGeneration && !details?.isLive && !details?.isLiveContent &&
+          !details?.isPostLiveDvr && !details?.isUpcoming && directStreamQuality(candidate?.data, id)) {
+          console.warn('[TV-Playback] account=authenticated; candidate')
+          return { tv: authenticated.playerTube, candidate, signedGeneration: authenticated.generation }
+        }
+        console.warn('[TV-Playback] account=authenticated; unavailable')
+      }
+    } catch {
+      console.warn('[TV-Playback] account=authenticated; unavailable')
+    }
+  }
+  const candidate = await withPlaybackTimeout(() => anonymous.session.actions.execute('/player', body), 8000)
+  return { tv: anonymous, candidate, signedGeneration: null }
 }
 
-async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
+async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}, allowAuthenticated = true) {
   let tvStage = 'proof'
   try {
     onProgress('tv')
@@ -2415,6 +2438,7 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
     // direct formats; keep each request, decipher and media cver paired.
     for (const profileName of ['tv', 'samsung']) {
       const profile = SMART_TV_PROFILES[profileName]
+      let signedGeneration = null
       try {
         let tv = await withPlaybackTimeout(() => createInnertube({ clientType: ClientType.TV, userAgent: profile.userAgent, fetchFunc: apiFetch }), 8000)
         Object.assign(tv.session.context.client, applyTvProofToContext(tv.session.context.client, proof, profileName))
@@ -2428,17 +2452,10 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
         playerRequest.playbackContext.contentPlaybackContext.html5Preference = 'HTML5_PREF_WANTS'
         playerRequest.playbackContext.devicePlaybackCapabilities = { supportsVp9Encoding: true, supportXhr: false }
         tvStage = 'player-request'
-        let candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', playerRequest), 8000)
-        let signedGeneration = null
-        if (accountMayHelpPlayback(candidate)) {
-          try {
-            const authenticated = await createAuthenticatedTvPlayer(tv.session.context.client)
-            if (authenticated) {
-              const signed = await withPlaybackTimeout(() => authenticated.playerTube.session.actions.execute('/player', playerRequest), 8000)
-              if (authenticated.generation === accountSessionGeneration) { tv = authenticated.playerTube; candidate = signed; signedGeneration = authenticated.generation }
-            }
-          } catch { /* Keep the anonymous candidate if sign-in is unavailable. */ }
-        }
+        const selected = await requestSmartTvCandidate(tv, playerRequest, id, allowAuthenticated)
+        tv = selected.tv
+        const candidate = selected.candidate
+        signedGeneration = selected.signedGeneration
         if (candidate?.data?.videoDetails?.isLiveContent || candidate?.data?.videoDetails?.isLive || candidate?.data?.videoDetails?.isPostLiveDvr || candidate?.data?.videoDetails?.isUpcoming || !directStreamQuality(candidate?.data, id)) {
           console.warn(summarizeCandidate(profileName === 'tv' ? 'tv-session' : 'tv-samsung', candidate, id, [proof.poToken, proof.visitorData, proof.livingRoomId]))
           continue
@@ -2466,6 +2483,7 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
         const info = new YT.VideoInfo([candidate, next], web.session.actions, cpn)
         if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) {
           console.warn('[TV-Playback] stage=details; incomplete')
+          if (signedGeneration !== null) return await getSmartTvDirectInfo(id, true, onProgress, false)
           return null
         }
         await withPlaybackTimeout(() => decipherFormats(info.streaming_data.formats, player), 8000)
@@ -2478,7 +2496,7 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
           info,
           selectedPlayer: profileName === 'tv' ? 'tv-session' : 'tv-samsung',
           smartDirect: true,
-          smartNextStage: isRefresh ? 1 : TV_REFRESH_STAGE,
+          smartNextStage: signedGeneration !== null ? TV_ANONYMOUS_STAGE : isRefresh ? 1 : TV_REFRESH_STAGE,
           poToken: undefined,
           clientInfo: { clientName: Constants.CLIENT_NAME_IDS[clientName], clientVersion, osName, osVersion },
           adEndTimeUnixMs: 0,
@@ -2489,6 +2507,7 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
         }
       } catch {
         console.warn(`[TV-Playback] source=${profileName === 'tv' ? 'tv-session' : 'tv-samsung'}; stage=${tvStage}; unavailable`)
+        if (signedGeneration !== null) return await getSmartTvDirectInfo(id, true, onProgress, false)
       }
     }
     return null
@@ -2499,9 +2518,10 @@ async function getSmartTvDirectInfo(id, isRefresh, onProgress = () => {}) {
 }
 
 // The downgraded TV client has its own /tv player and a non-TCL solver path.
-// It is anonymous and intentionally does not reuse a TV or Web proof.
-async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
+// It does not reuse a TV or Web proof, whether signed in or anonymous.
+async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}, allowAuthenticated = true) {
   let stage = 'discovery'
+  let signedGeneration = null
   try {
     onProgress('player')
     const discovered = await withPlaybackTimeout(() => window.ftElectron.discoverDowngradedTvPlayer(), 18000)
@@ -2529,17 +2549,10 @@ async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
     body.playbackContext.contentPlaybackContext.html5Preference = 'HTML5_PREF_WANTS'
     body.playbackContext.devicePlaybackCapabilities = { supportsVp9Encoding: true, supportXhr: false }
     stage = 'player-request'
-    let candidate = await withPlaybackTimeout(() => tv.session.actions.execute('/player', body), 8000)
-    let signedGeneration = null
-    if (accountMayHelpPlayback(candidate)) {
-      try {
-        const authenticated = await createAuthenticatedTvPlayer(tv.session.context.client)
-        if (authenticated) {
-          const signed = await withPlaybackTimeout(() => authenticated.playerTube.session.actions.execute('/player', body), 8000)
-          if (authenticated.generation === accountSessionGeneration) { tv = authenticated.playerTube; candidate = signed; signedGeneration = authenticated.generation }
-        }
-      } catch { /* Keep the anonymous candidate if sign-in is unavailable. */ }
-    }
+    const selected = await requestSmartTvCandidate(tv, body, id, allowAuthenticated)
+    tv = selected.tv
+    const candidate = selected.candidate
+    signedGeneration = selected.signedGeneration
     if (candidate?.data?.videoDetails?.isLiveContent || candidate?.data?.videoDetails?.isLive || candidate?.data?.videoDetails?.isPostLiveDvr || candidate?.data?.videoDetails?.isUpcoming || !directStreamQuality(candidate?.data, id)) {
       console.warn(summarizeCandidate('tv-downgraded', candidate, id))
       return null
@@ -2560,7 +2573,10 @@ async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
     web.session.player = player
     const next = await withPlaybackTimeout(() => web.session.actions.execute('/next', createWatchNextRequestBody(id)), 8000)
     const info = new YT.VideoInfo([candidate, next], web.session.actions, cpn)
-    if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) return null
+    if (!info.primary_info || !info.secondary_info?.owner || !info.secondary_info.metadata?.rows) {
+      if (signedGeneration !== null) return await getSmartDowngradedTvDirectInfo(id, onProgress, false)
+      return null
+    }
     await withPlaybackTimeout(() => decipherFormats(info.streaming_data.formats, player), 8000)
     const accountGeneration = accountSessionGeneration
     let accountClient = null
@@ -2571,7 +2587,7 @@ async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
       info,
       selectedPlayer: 'tv-downgraded',
       smartDirect: true,
-      smartNextStage: 1,
+      smartNextStage: signedGeneration !== null ? TV_ANONYMOUS_STAGE : 1,
       poToken: undefined,
       clientInfo: { clientName: Constants.CLIENT_NAME_IDS[clientName], clientVersion, osName, osVersion },
       adEndTimeUnixMs: 0,
@@ -2582,6 +2598,7 @@ async function getSmartDowngradedTvDirectInfo(id, onProgress = () => {}) {
     }
   } catch {
     console.warn(`[TV-Playback] source=tv-downgraded; stage=${stage}; unavailable`)
+    if (signedGeneration !== null) return await getSmartDowngradedTvDirectInfo(id, onProgress, false)
     return null
   }
 }
@@ -2670,10 +2687,11 @@ async function getSmartTubeDirectInfo(id, start, onProgress = () => {}) {
  */
 export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSabr = true, smartPlayback = false, onProgress = () => {} } = {}) {
   if (smartPlayback && process.env.IS_ELECTRON) {
-    if (playerFallbackStage === 0 || playerFallbackStage === TV_REFRESH_STAGE) {
+    if (playerFallbackStage === 0 || playerFallbackStage === TV_REFRESH_STAGE || playerFallbackStage === TV_ANONYMOUS_STAGE) {
       console.warn(playerFallbackStage === 0 ? '[TV-Playback] attempt=initial' : '[TV-Playback] attempt=refresh')
+      const allowAuthenticated = playerFallbackStage !== TV_ANONYMOUS_STAGE
       try {
-        const tv = await getSmartTvDirectInfo(id, playerFallbackStage === TV_REFRESH_STAGE, onProgress)
+        const tv = await getSmartTvDirectInfo(id, playerFallbackStage !== 0, onProgress, allowAuthenticated)
         if (tv) {
           console.warn(`[TV-Playback] source=${tv.selectedPlayer === 'tv-samsung' ? 'tv-samsung' : 'tv-session'}; selected`)
           return tv
@@ -2682,7 +2700,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
       } catch {
         console.warn('TV session playback was unavailable; trying the existing fallbacks.')
       }
-      const downgraded = await getSmartDowngradedTvDirectInfo(id, onProgress)
+      const downgraded = await getSmartDowngradedTvDirectInfo(id, onProgress, allowAuthenticated)
       if (downgraded) {
         console.warn('[TV-Playback] source=tv-downgraded; selected')
         return downgraded
@@ -2691,7 +2709,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
     try {
       // The old anonymous TV request has no session proof; don't mistake it
       // for the new TV pipeline when its proof or TV solver has failed.
-      const fallbackStage = playerFallbackStage === 0 || playerFallbackStage === TV_REFRESH_STAGE ? 1 : playerFallbackStage
+      const fallbackStage = playerFallbackStage === 0 || playerFallbackStage === TV_REFRESH_STAGE || playerFallbackStage === TV_ANONYMOUS_STAGE ? 1 : playerFallbackStage
       const direct = await getSmartTubeDirectInfo(id, fallbackStage, onProgress)
       if (direct) {
         const source = ['visionos', 'ios', 'android-vr'].includes(direct.selectedPlayer) ? direct.selectedPlayer : 'other'

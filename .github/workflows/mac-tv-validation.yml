@@ -1,4 +1,4 @@
-# Offline macOS validation of isolated Web/TV proof windows, positional console events, and synthetic playback; no live YouTube credentials.
+# Offline macOS validation of authenticated-first fallback, proof windows, safe diagnostics, and synthetic playback; no live YouTube credentials.
 name: Mac TV Playback Validation
 on:
   push:

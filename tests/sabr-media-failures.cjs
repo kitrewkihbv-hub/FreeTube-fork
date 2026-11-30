@@ -123,7 +123,7 @@ async function testWatchRecovery() {
   directHost.selectedPlayer = 'android-vr'; fallbackStage = null
   errorHandler.call(directHost, { code: 1001, data: ['ignored', 403] })
   assert.equal(fallbackStage, 2, 'VR mid-playback 403 tries Web')
-  for (const [source, stage] of [['tv-session', 100], ['tv-samsung', 100], ['tv-downgraded', 1]]) {
+  for (const [source, stage] of [['tv-session', 100], ['tv-samsung', 100], ['tv-downgraded', 1], ['tv-session', 101], ['tv-downgraded', 101]]) {
     directHost.selectedPlayer = source; directHost.smartDirect = true; directHost.smartNextStage = stage; fallbackStage = null
     errorHandler.call(directHost, { code: 1001, data: ['ignored', 403] })
     assert.equal(fallbackStage, stage, `${source} uses its bounded mid-playback recovery stage`)

@@ -47,9 +47,6 @@ const { SMART_TV_SAMSUNG_VERSION, SMART_TV_SAMSUNG_USER_AGENT } = require('../sr
   ctx.accountSessionGeneration = 2
   await assert.rejects(auth.playerTube.session.actions.execute('/player', { videoId: 'abcdefghijk' }), /session changed/)
   assert.equal(requests.length, 2, 'sign-out stops further account requests')
-  assert.equal(ctx.accountMayHelpPlayback({ data: { playabilityStatus: { status: 'LOGIN_REQUIRED' } } }), true)
-  assert.equal(ctx.accountMayHelpPlayback({ data: { playabilityStatus: { status: 'UNPLAYABLE', reason: 'Sign in to confirm your age' } } }), true)
-  assert.equal(ctx.accountMayHelpPlayback({ data: { playabilityStatus: { status: 'ERROR' } } }), false)
   account.session.logged_in = false
   assert.equal(await ctx.createAuthenticatedTvPlayer(client), null)
   console.log('Authenticated TV player endpoint confinement, refresh and account-generation tests passed (synthetic)')

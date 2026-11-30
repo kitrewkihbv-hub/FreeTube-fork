@@ -9,11 +9,12 @@ assert.ok(start >= 0 && end > start)
 const selection = local.slice(start, end).replace('export async function', 'async function') + '\n  return null\n}'
 const logs = []
 let tvResult, downgradedResult, directResult, tvFailure, directFailure
+const calls = []
 const ctx = vm.createContext({
-  process: { env: { IS_ELECTRON: true } }, TV_REFRESH_STAGE: 100,
+  process: { env: { IS_ELECTRON: true } }, TV_REFRESH_STAGE: 100, TV_ANONYMOUS_STAGE: 101,
   console: { warn: msg => logs.push(msg) },
-  getSmartTvDirectInfo: async () => { if (tvFailure) throw Error('SECRET_TOKEN'); return tvResult },
-  getSmartDowngradedTvDirectInfo: async () => downgradedResult,
+  getSmartTvDirectInfo: async (_id, refresh, _progress, allowAuthenticated) => { calls.push(['tv', refresh, allowAuthenticated]); if (tvFailure) throw Error('SECRET_TOKEN'); return tvResult },
+  getSmartDowngradedTvDirectInfo: async (_id, _progress, allowAuthenticated) => { calls.push(['downgraded', allowAuthenticated]); return downgradedResult },
   getSmartTubeDirectInfo: async () => { if (directFailure) throw Error('SECRET_URL'); return directResult }
 })
 vm.runInContext(selection, ctx)
@@ -22,7 +23,13 @@ const run = async options => { logs.length = 0; await ctx.getLocalVideoInfo('SEC
   tvResult = { selectedPlayer: 'tv-session' }
   assert.match(await run({ smartPlayback: true }), /attempt=initial[\s\S]*source=tv-session; selected/)
   assert.match(await run({ smartPlayback: true, playerFallbackStage: 100 }), /attempt=refresh/)
+  calls.length = 0
+  await run({ smartPlayback: true, playerFallbackStage: 101 })
+  assert.deepEqual(calls, [['tv', true, false]], 'media rejection retries without credentials')
   tvResult = null; downgradedResult = { selectedPlayer: 'tv-downgraded' }
+  calls.length = 0
+  await run({ smartPlayback: true, playerFallbackStage: 101 })
+  assert.deepEqual(calls, [['tv', true, false], ['downgraded', false]], 'all TV retries stay anonymous')
   assert.match(await run({ smartPlayback: true }), /source=tv-session; not-selected[\s\S]*source=tv-downgraded; selected/)
   downgradedResult = null; directResult = { selectedPlayer: 'ios' }
   assert.match(await run({ smartPlayback: true }), /source=tv-session; not-selected[\s\S]*source=ios; selected/)

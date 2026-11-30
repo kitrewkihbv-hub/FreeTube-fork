@@ -3,6 +3,8 @@ const { safePlaybackDiagnostic } = require('../src/main/playbackDiagnosticFilter
 for (const message of [
   '[TV-Playback] attempt=initial',
   '[TV-Playback] attempt=refresh',
+  '[TV-Playback] account=authenticated; candidate',
+  '[TV-Playback] account=authenticated; unavailable',
   '[TV-Playback] source=tv-session; selected',
   '[TV-Playback] source=tv-downgraded; stage=player-request; unavailable',
   '[TV-Playback] stage=proof; unavailable',
