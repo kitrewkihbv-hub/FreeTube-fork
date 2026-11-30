@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const vm = require('node:vm')
 const { selectDirectClient, isTrustedYouTubeManifest } = require('../src/renderer/helpers/player/directClientSelection.cjs')
+const { isBotVerificationResponse, isUsableAuthenticatedWebSabr } = require('../src/renderer/helpers/player/authenticatedWebFallback.cjs')
 
 
 async function testFreshChallenge() {
@@ -94,14 +95,14 @@ async function testRealWire() {
   assert.doesNotMatch(summarizeRequestFailure('ios', Error('request https://secret status code 403')), /https:/)
 }
 
-async function testSelection({ enableSabr = true, ios = null, vr = null, stage = 0, missingVisitor = false, emptyProof = false, webStatus = 'OK', invalidate = false, mismatch = false, unknown = false, timeoutAt = 0, smartProof = false } = {}) {
+async function testSelection({ enableSabr = true, ios = null, vr = null, stage = 0, missingVisitor = false, emptyProof = false, webStatus = 'OK', webReason = '', signedWeb = null, signedError = false, invalidate = false, mismatch = false, unknown = false, timeoutAt = 0, smartProof = false } = {}) {
   const source = fs.readFileSync('src/renderer/helpers/api/local.js', 'utf8')
   const extract = start => { const a = source.indexOf(start), b = source.indexOf('\n/**', a); assert.ok(a >= 0 && b > a); return source.slice(a, b).replace('export async function', 'async function') }
   const { observeWebPlayerRequest, summarizeCandidate, summarizeRequestFailure } = require('../src/renderer/helpers/player/playbackDiagnostics.cjs')
   const events = [], logs = [], trackerArgs = [], progress = []
   let timedStep = 0
   const tracking = { videostatsPlaybackUrl: { baseUrl: 'https://www.youtube.com/api/stats/playback' } }
-  const webResponse = { playabilityStatus: { status: webStatus }, videoDetails: { videoId: 'video123456' }, streamingData: { formats: [] }, playbackTracking: tracking }
+  const webResponse = { playabilityStatus: { status: webStatus, reason: webReason }, videoDetails: { videoId: 'video123456' }, streamingData: { formats: [] }, playbackTracking: tracking }
   const staleHtml = { ...webResponse, marker: 'stale HTML' }
   const webContext = { client: { clientName: 'WEB', clientVersion: '1', visitorData: missingVisitor ? '' : 'challenge-visitor' } }
   const account = { session: { logged_in: true, actions: { execute: async () => { throw Error('account player prohibited') } } } }
@@ -130,6 +131,12 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
     } } }, playerResponse: staleHtml, nextResponse: { metadata: 'next' }, initialAttestationData: {}, ytConfig: {}, playerId: 'player' }),
     window: { ftElectron: { generatePoToken: async (_id, raw, _att, _config) => { events.push('mint'); assert.equal(JSON.parse(raw).client.visitorData, 'challenge-visitor'); return emptyProof ? { poToken: '', visitorData: 'page-visitor' } : smartProof ? { poToken: 'proof-for-secret', visitorData: 'page-visitor', source: 'smarttube-homepage', webClient: { clientName: 'WEB', clientVersion: 'homepage-version', visitorData: 'page-visitor' } } : { poToken: 'proof-for-secret', visitorData: 'page-visitor', source: 'youtube-page' } } } },
     selectDirectClient, isTrustedYouTubeManifest, observeWebPlayerRequest, summarizeCandidate, summarizeRequestFailure,
+    isBotVerificationResponse, isUsableAuthenticatedWebSabr,
+    requestAuthenticatedWebPlayer: async (_account, _generation, _context, body, visitor, token) => {
+      events.push('signed-web'); assert.equal(visitor, 'page-visitor'); assert.equal(body.serviceIntegrityDimensions.poToken, token)
+      if (signedError) throw Error('SECRET_URL')
+      return { candidate: { data: signedWeb }, observation: { visitorMatch: true, tokenMatch: true } }
+    },
     withPlaybackTimeout: async (work) => { timedStep++; if (timedStep === timeoutAt) throw new Error('Playback request timed out.'); return work() },
     createIosVideoSession: async (visitor, token) => makeSession('ios', ios, visitor, token),
     createAndroidVrVideoSession: async (visitor, token) => makeSession('vr', vr, visitor, token),
@@ -154,9 +161,12 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
   assert.equal(events[0], 'mint')
   const direct = value => value?.playabilityStatus?.status === 'OK' && value.streamingData?.adaptiveFormats?.length === 2
   const selected = !smartProof && !enableSabr && stage < 1 && direct(ios) ? 'ios' : !smartProof && !enableSabr && stage < 2 && direct(vr) ? 'vr' : 'web'
-  assert.equal(result.info.player, selected === 'ios' ? ios : selected === 'vr' ? vr : webResponse)
+  const shouldAttemptSigned = selected === 'web' && enableSabr && !invalidate && timeoutAt !== 1 && isBotVerificationResponse(webResponse)
+  assert.equal(events.includes('signed-web'), shouldAttemptSigned)
+  const acceptedSigned = shouldAttemptSigned && !signedError && isUsableAuthenticatedWebSabr(signedWeb, 'video123456')
+  assert.equal(result.info.player, selected === 'ios' ? ios : selected === 'vr' ? vr : acceptedSigned ? signedWeb : webResponse)
   assert.equal(result.info.next.metadata, 'next')
-  if (webStatus !== 'LOGIN_REQUIRED' || selected !== 'web') {
+  if (webStatus !== 'LOGIN_REQUIRED' || selected !== 'web' || acceptedSigned) {
     assert.equal(result.poToken, 'proof-for-secret')
     assert.equal(trackerArgs.length, invalidate || timeoutAt === 1 ? 0 : 1)
     if (trackerArgs.length) assert.equal(trackerArgs[0].session, account.session)
@@ -171,6 +181,13 @@ async function testSelection({ enableSabr = true, ios = null, vr = null, stage =
   for (const timeoutAt of [1, 2, 3, 4, 5, 6]) await testSelection({ timeoutAt })
   const direct = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: 'video123456' }, streamingData: { adaptiveFormats: ['audio', 'video'].map(kind => ({ mimeType: `${kind}/mp4`, url: 'https://r1.googlevideo.com/videoplayback', initRange: {}, indexRange: {} })) } }
   await testSelection(); await testSelection({ smartProof: true }); await testSelection({ smartProof: true, enableSabr: false, ios: direct, vr: direct }); await testSelection({ mismatch: true }); await testSelection({ unknown: true }); await testSelection({ invalidate: true }); await testSelection({ webStatus: 'LOGIN_REQUIRED' })
+  const reason = 'Sign in to confirm you’re not a bot'
+  const signedWeb = { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: 'video123456' }, streamingData: { serverAbrStreamingUrl: 'https://r1.googlevideo.com/videoplayback', adaptiveFormats: [{ mimeType: 'audio/mp4' }, { mimeType: 'video/mp4' }] }, playerConfig: { mediaCommonConfig: { mediaUstreamerRequestConfig: { videoPlaybackUstreamerConfig: 'synthetic-config' } } } }
+  await testSelection({ webStatus: 'LOGIN_REQUIRED', webReason: reason, signedWeb })
+  await testSelection({ webStatus: 'LOGIN_REQUIRED', webReason: reason, signedError: true })
+  await testSelection({ webStatus: 'LOGIN_REQUIRED', webReason: reason, signedWeb: { ...signedWeb, videoDetails: { videoId: 'wrong' } } })
+  await testSelection({ webStatus: 'LOGIN_REQUIRED', webReason: reason, signedWeb, enableSabr: false })
+  await testSelection({ webStatus: 'LOGIN_REQUIRED', webReason: 'Sign in to confirm your age', signedWeb })
   await testSelection({ missingVisitor: true }); await testSelection({ emptyProof: true })
   await testSelection({ enableSabr: false, ios: direct, vr: direct })
   await testSelection({ enableSabr: false, ios: new Error('offline'), vr: direct })

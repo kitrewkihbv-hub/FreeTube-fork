@@ -34,6 +34,7 @@ import astringSolver from '../player/tv-solver/astring-1.9.0.min.txt?tvSolverSou
 import ejsSolver from '../player/tv-solver/yt.solver.core.txt?tvSolverSource'
 import { selectSmartClient, withPlaybackTimeout } from '../player/smartPlayback.cjs'
 import { summarizeCandidate, summarizeRequestFailure, observeWebPlayerRequest } from '../player/playbackDiagnostics.cjs'
+import { isBotVerificationResponse, isUsableAuthenticatedWebSabr } from '../player/authenticatedWebFallback.cjs'
 
 const TRACKING_PARAM_NAMES = [
   'utm_source',
@@ -2671,6 +2672,48 @@ async function getSmartTubeDirectInfo(id, start, onProgress = () => {}) {
 }
 
 /**
+ * One experimental account Web player request. Its OAuth token may only be
+ * sent to the exact player endpoint, never to the proof window or the CDN.
+ * A Web-specific 401 must not invalidate the account's working TV credentials.
+ */
+async function requestAuthenticatedWebPlayer(account, generation, context, body, visitor, proof) {
+  if (!account?.session?.logged_in || generation !== accountSessionGeneration) return null
+  const abort = new AbortController()
+  let used = false
+  let observation = null
+  const work = async () => {
+    const tokens = await ensureValidYouTubeAuth()
+    if (abort.signal.aborted || generation !== accountSessionGeneration) return null
+    const restrictedFetch = async (input, init = {}) => {
+      const value = input instanceof URL ? input.href : (typeof input === 'string' ? input : input?.url)
+      const url = new URL(value)
+      if (used || abort.signal.aborted || generation !== accountSessionGeneration ||
+          url.origin !== 'https://www.youtube.com' || url.pathname !== '/youtubei/v1/player' || url.username || url.password) {
+        throw new Error('Untrusted or expired account Web player request')
+      }
+      const headers = new Headers(init.headers)
+      if (headers.get('authorization') !== `Bearer ${tokens.access_token}`) throw new Error('Account Web authorization missing')
+      headers.delete('cookie')
+      observation = observeWebPlayerRequest({ ...init, headers }, visitor, proof)
+      if (!observation?.visitorMatch || !observation?.tokenMatch) throw new Error('Web proof pair mismatch')
+      used = true
+      const response = await fetch(input, { ...init, headers, credentials: 'omit', redirect: 'error', signal: abort.signal })
+      if (abort.signal.aborted || generation !== accountSessionGeneration) throw new Error('Account session changed')
+      return response
+    }
+    const tube = await createInnertube({ clientType: ClientType.WEB, userAgent: context.client.userAgent || navigator.userAgent, fetchFunc: restrictedFetch })
+    tube.session.oauth.shouldRefreshToken = () => false
+    await tube.session.signIn({ ...tokens })
+    if (abort.signal.aborted || generation !== accountSessionGeneration || !tube.session.logged_in) return null
+    tube.session.context = deepCopy(context)
+    const candidate = await tube.session.actions.execute('/player', body)
+    if (abort.signal.aborted || generation !== accountSessionGeneration) return null
+    return { candidate, observation }
+  }
+  try { return await withPlaybackTimeout(work, 8000) } finally { abort.abort() }
+}
+
+/**
  * @param {string} id
  * @param {{ playerFallbackStage?: number, enableSabr?: boolean }} [options]
  * @returns {Promise<{
@@ -2851,6 +2894,7 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
   let playerResponse
   let context = htmlExtracts.session.context
   let selectedPlayer = 'web'
+  let signedWebGeneration = null
 
   // With SABR disabled, keep the account's TV OAuth out of player requests.
   // Test anonymous iOS, then VR, and finally the existing anonymous Web response.
@@ -2906,6 +2950,30 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
     console.warn(`[SABR-Debug] poToken length: ${typeof contentPoToken === 'string' ? contentPoToken.length : 0}, visitorData match: ${observation ? observation.visitorMatch : 'unknown'}, player token match: ${observation ? observation.tokenMatch : 'unknown'} (local request check only)`)
     if (enableSabr && process.env.IS_ELECTRON && (!observation?.visitorMatch || !observation?.tokenMatch)) {
       throw new Error('Unable to verify the Web playback visitor and proof pair. Please retry.')
+    }
+
+    // The browser's signed-in session and TV device OAuth are not equivalent;
+    // this is a bounded experiment, not a guarantee of YouTube acceptance.
+    // Preserve the original anonymous response if the request or SABR shape
+    // is rejected. Other login reasons and SABR-off behavior are unchanged.
+    if (enableSabr && process.env.IS_ELECTRON && accountClient?.session?.logged_in &&
+        playbackGeneration === accountSessionGeneration && isBotVerificationResponse(playerResponse?.data)) {
+      try {
+        const signed = await requestAuthenticatedWebPlayer(accountClient, playbackGeneration, context,
+          createPlayerRequestBody(id, player.signature_timestamp, contentPoToken, 'WEB'), challengeVisitor, contentPoToken)
+        if (signed?.observation?.visitorMatch && signed.observation.tokenMatch &&
+            playbackGeneration === accountSessionGeneration && isUsableAuthenticatedWebSabr(signed.candidate?.data, id)) {
+          playerResponse = signed.candidate
+          signedWebGeneration = playbackGeneration
+          responseTime = Date.now()
+          totalAdTimeMilliseconds = extractTotalAdTimeMilliseconds(signed.candidate.data)
+          console.warn('[TV-Playback] web-account=selected')
+        } else {
+          console.warn('[TV-Playback] web-account=unavailable')
+        }
+      } catch {
+        console.warn('[TV-Playback] web-account=unavailable')
+      }
     }
   }
   const nextResponse = htmlExtracts.nextResponse
@@ -3059,6 +3127,10 @@ export async function getLocalVideoInfo(id, { playerFallbackStage = 0, enableSab
 
       captionTrack.base_url = url.toString()
     }
+  }
+
+  if (signedWebGeneration !== null && signedWebGeneration !== accountSessionGeneration) {
+    throw new Error('The YouTube account session changed. Please reopen the video.')
   }
 
   // If the selected response omitted tracking URLs, use the original Web

@@ -4,6 +4,7 @@ const sources = '(?:tv-session|tv-samsung|tv-downgraded|visionos|ios|android-vr|
 const fixed = [
   /^\[TV-Playback\] attempt=(?:initial|refresh)$/,
   /^\[TV-Playback\] account=authenticated; (?:candidate|unavailable)$/,
+  /^\[TV-Playback\] web-account=(?:selected|unavailable)$/,
   new RegExp(`^\\[TV-Playback\\] source=${sources}; (?:selected|not-selected)$`),
   /^\[TV-Playback\] source=(?:direct-fallback|direct); (?:not-selected|unavailable|disabled)$/,
   /^\[TV-Playback\] source=web; fallback$/,
