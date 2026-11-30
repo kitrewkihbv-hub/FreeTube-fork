@@ -4,6 +4,8 @@ const path = require('node:path')
 const { createServer } = require('node:http')
 const { readFileSync } = require('node:fs')
 const { app, BrowserWindow } = require('electron')
+const { resolveNativeIosHls } = require('../../src/main/nativeIosHlsResolver.cjs')
+const { createNativeSingleSourceSession } = require('../../src/main/nativeSingleSourceSession.cjs')
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const fixture = path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4')
 const bytes = readFileSync(fixture)
@@ -61,8 +63,48 @@ app.whenReady().then(async () => {
   await waitFor(() => native.snapshot().seconds > 12.25, 'hls-seek', 20000)
   assert.ok(playlistRequests > 0 && mediaRequests > 0, 'AVPlayer consumed the local HLS fixture')
   native.destroy()
-  server.close(); server = null
   assert.throws(() => native.snapshot(), /not attached/)
+
+  // Offline end-to-end wiring test: a fake, single /player response goes
+  // through the real resolver and session. The adapter intentionally maps the
+  // fake signed URL to our loopback fixture; it cannot request YouTube. This
+  // does not test production networking, packaging, credentials, or renderer UI.
+  const fakeId = 'abcdefghijk'
+  const fakeManifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/fixture'
+  let playerRequests = 0
+  const nativeSession = createNativeSingleSourceSession({
+    resolve: (videoId, { signal }) => resolveNativeIosHls(videoId, {
+      signal,
+      fetch: async () => {
+        playerRequests++
+        return new Response(JSON.stringify({
+          playabilityStatus: { status: 'OK' }, videoDetails: { videoId: fakeId },
+          streamingData: { hlsManifestUrl: fakeManifest }
+        }))
+      }
+    }),
+    adapter: {
+      attach: (handle, rect) => {
+        const attached = native.attach(handle)
+        native.setFrame(rect.x, rect.y, rect.width, rect.height)
+        return attached
+      },
+      load: manifest => {
+        assert.equal(manifest, fakeManifest)
+        native.loadLocalHls(`http://127.0.0.1:${server.address().port}/fixture.m3u8`)
+      },
+      destroy: () => native.destroy()
+    }
+  })
+  const result = await nativeSession.start(fakeId, win.getNativeWindowHandle(), { x: 32, y: 40, width: 320, height: 180 })
+  assert.deepEqual(result, { status: 'source-set' }, 'source set is not a ready/play claim')
+  assert.equal(playerRequests, 1, 'one resolver request and no client cycling')
+  await waitFor(() => native.snapshot().status === 1, 'session-ready', 20000)
+  await waitFor(() => native.snapshot().seconds > 1, 'session-play', 20000)
+  await waitFor(() => native.hasDecodedFrame(), 'session-decoded-frame', 20000)
+  nativeSession.stop()
+  assert.throws(() => native.snapshot(), /not attached/)
+  server.close(); server = null
   assert.equal(native.attach(win.getNativeWindowHandle()), true, 'reattach after destroy')
   native.destroy()
   win.destroy(); clearTimeout(watchdog)
