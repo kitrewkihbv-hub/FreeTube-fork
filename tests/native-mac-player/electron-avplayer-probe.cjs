@@ -38,6 +38,14 @@ app.whenReady().then(async () => {
   await waitFor(() => native.snapshot().seconds > 12.25, 'seek')
   native.pause()
   await waitFor(() => native.snapshot().rate === 0, 'pause')
+  if (typeof native.play === 'function') {
+    native.setVolume(0.5)
+    native.setMuted(true)
+    assert.equal(native.snapshot().muted, true)
+    native.play()
+    await waitFor(() => native.snapshot().rate > 0, 'resume')
+    native.pause()
+  }
 
   // One local fragmented-MP4 HLS segment, entirely synthetic and offline.
   let playlistRequests = 0, mediaRequests = 0

@@ -18,7 +18,7 @@ function isTrustedHlsUrl(value) {
   if (typeof value !== 'string' || value.length > 16000) return false
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.hash &&
       (url.hostname === 'googlevideo.com' || url.hostname.endsWith('.googlevideo.com')) &&
       /^\/api\/manifest\/hls_(?:playlist|variant)\//.test(url.pathname)
   } catch { return false }

@@ -13,6 +13,7 @@ async function test() {
     'https://manifest.googlevideo.com.evil.test/api/manifest/hls_playlist/x',
     'https://u@manifest.googlevideo.com/api/manifest/hls_playlist/x',
     'https://manifest.googlevideo.com:444/api/manifest/hls_playlist/x',
+    'https://manifest.googlevideo.com/api/manifest/hls_playlist/x#fragment',
     'https://manifest.googlevideo.com/other', 'https://www.youtube.com/api/manifest/hls_playlist/x',
     'https://manifest.googlevideo.com/api/manifest/hls_playlist/x'.padEnd(16001, 'x')
   ]) assert.equal(isTrustedHlsUrl(bad), false)

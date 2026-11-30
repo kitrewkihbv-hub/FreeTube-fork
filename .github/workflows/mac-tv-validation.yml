@@ -43,6 +43,17 @@ jobs:
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             tests/native-mac-player/native-player-probe.mm -o .cache/native-player-probe/player.node
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
+      - name: Compile and smoke-test experimental native addon for both Mac architectures
+        run: |
+          set -euo pipefail
+          node _scripts/build-native-mac-player.cjs x64
+          NATIVE_PLAYER_RELEASE="$PWD/build/native/x64/player.node" pnpm exec electron tests/native-mac-player/electron-native-release-probe.cjs
+          headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_NATIVE_TEST=1 \
+            -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
+            src/native/mactube-player.mm -o .cache/native-player-probe/testable-player.node
+          NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
+          node _scripts/build-native-mac-player.cjs arm64
       - name: Probe alternate synthetic TV origin on macOS
         continue-on-error: true
         run: |

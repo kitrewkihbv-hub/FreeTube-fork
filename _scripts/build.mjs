@@ -1,4 +1,7 @@
 import { Arch, build, Platform } from 'electron-builder'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
 import config from './ebuilder.config.mjs'
 
 const args = process.argv
@@ -14,6 +17,14 @@ if (platform === 'darwin') {
     arch = Arch.arm64
   }
 
+  if (process.env.MACTUBE_NATIVE_PLAYER === '1') {
+    const nativeArch = arch === Arch.arm64 ? 'arm64' : 'x64'
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+    const compiled = spawnSync(process.execPath, [path.join(root, '_scripts/build-native-mac-player.cjs'), nativeArch], { stdio: 'inherit' })
+    if (compiled.error) throw compiled.error
+    if (compiled.status !== 0) throw new Error('Optional native player build failed')
+    config.extraResources.push({ from: path.join(root, 'build/native', nativeArch, 'player.node'), to: 'mac-native/player.node' })
+  }
   targets = Platform.MAC.createTarget(['DMG', 'zip', '7z'], arch)
 } else if (platform === 'win32') {
   let arch = Arch.x64
