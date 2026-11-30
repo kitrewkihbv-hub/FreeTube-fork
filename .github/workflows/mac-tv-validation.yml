@@ -54,6 +54,21 @@ jobs:
             src/native/mactube-player.mm -o .cache/native-player-probe/testable-player.node
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
           node _scripts/build-native-mac-player.cjs arm64
+      - name: Verify opt-in native addon in both packaged Mac apps (no release)
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            if [ "$arch" = x64 ]; then args=''; zip=build/MacTube-0.26.0-mac.zip; expected=x86_64; else args=arm64; zip=build/MacTube-0.26.0-arm64-mac.zip; expected=arm64; fi
+            MACTUBE_NATIVE_PLAYER=1 MACTUBE_NATIVE_PACKAGE_SMOKE=1 node _scripts/build.mjs $args
+            mkdir -p "$RUNNER_TEMP/native-package/$arch"
+            ditto -x -k "$zip" "$RUNNER_TEMP/native-package/$arch"
+            app="$RUNNER_TEMP/native-package/$arch/MacTube.app"
+            addon="$app/Contents/Resources/mac-native/player.node"
+            test -f "$addon"
+            test "$(lipo -archs "$addon")" = "$expected"
+            codesign --verify --strict "$addon"
+            codesign --verify --deep --strict "$app"
+          done
       - name: Probe alternate synthetic TV origin on macOS
         continue-on-error: true
         run: |

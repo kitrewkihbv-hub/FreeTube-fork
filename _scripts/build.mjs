@@ -25,7 +25,10 @@ if (platform === 'darwin') {
     if (compiled.status !== 0) throw new Error('Optional native player build failed')
     config.extraResources.push({ from: path.join(root, 'build/native', nativeArch, 'player.node'), to: 'mac-native/player.node' })
   }
-  targets = Platform.MAC.createTarget(['DMG', 'zip', '7z'], arch)
+  // CI can inspect the opt-in app bundle without publishing a release.
+  const nativePackageSmoke = process.env.MACTUBE_NATIVE_PACKAGE_SMOKE === '1'
+  if (nativePackageSmoke && process.env.MACTUBE_NATIVE_PLAYER !== '1') throw new Error('Native package smoke requires the native player build')
+  targets = Platform.MAC.createTarget(nativePackageSmoke ? ['zip'] : ['DMG', 'zip', '7z'], arch)
 } else if (platform === 'win32') {
   let arch = Arch.x64
 
