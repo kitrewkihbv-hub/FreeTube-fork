@@ -134,6 +134,7 @@ app.whenReady().then(async () => {
     const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame }
     assert.equal((await broker.start(event, fakeId, { x: 32, y: 40, width: 320, height: 180 })).status, 'source-set')
     assert.equal(count, 1)
+    assert.deepEqual(broker.control(event, 'play'), { status: 'ok' })
     await waitFor(() => broker.snapshot(event).state?.itemStatus === 1, 'runtime-ready', 20000)
     await waitFor(() => broker.snapshot(event).state?.seconds > 1, 'runtime-play', 20000)
     await waitFor(() => native.hasDecodedFrame(), 'runtime-frame', 20000)

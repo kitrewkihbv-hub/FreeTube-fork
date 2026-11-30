@@ -28,7 +28,10 @@
         </div>
       </div>
     </div>
-    <div class="videoMetrics">
+    <div
+      v-if="!nativeExperimental"
+      class="videoMetrics"
+    >
       <div class="datePublishedAndViewCount">
         {{ publishedString }} {{ dateString }}
         <template
@@ -82,7 +85,7 @@
             </component>
           </div>
           <FtSubscribeButton
-            v-if="!hideUnsubscribeButton"
+            v-if="!hideUnsubscribeButton && (!nativeExperimental || !!channelId)"
             :channel-id="channelId"
             :channel-name="channelName"
             :channel-thumbnail="channelThumbnail"
@@ -119,14 +122,14 @@
         </span>
         <span class="videoOptionsMobileRow">
           <FtIconButton
-            v-if="USING_ELECTRON && externalPlayer !== ''"
+            v-if="USING_ELECTRON && externalPlayer !== '' && !nativeExperimental"
             :title="t('Video.External Player.OpenInTemplate', { externalPlayer })"
             :icon="['fas', 'external-link-alt']"
             theme="secondary"
             @click="handleExternalPlayer"
           />
           <FtIconButton
-            v-if="!isUpcoming"
+            v-if="!isUpcoming && !nativeExperimental"
             :title="t('Change Format.Change Media Formats')"
             theme="secondary"
             :icon="['fas', 'file-video']"
@@ -258,6 +261,10 @@ const props = defineProps({
   canSaveWatchedProgress: {
     type: Boolean,
     required: true
+  },
+  nativeExperimental: {
+    type: Boolean,
+    default: false
   },
 })
 

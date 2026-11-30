@@ -11,7 +11,9 @@ function createNativePlaybackRuntime({ native, fetch, isAppUrl, windowForSender 
       native.setFrame(frame.x, frame.y, frame.width, frame.height)
       return true
     },
-    load(url) { native.loadHls(url); native.play() },
+    // Assigning the item must not start audio. The UI explicitly honors the
+    // user's autoplay setting after AVPlayer reports it is ready.
+    load(url) { native.loadHls(url) },
     destroy() { native.destroy() }
   }
   const playerSession = createNativeSingleSourceSession({

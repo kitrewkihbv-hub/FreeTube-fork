@@ -1,0 +1,41 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const watch = fs.readFileSync('src/renderer/views/Watch/Watch.js', 'utf8')
+const template = fs.readFileSync('src/renderer/views/Watch/Watch.vue', 'utf8')
+const start = watch.indexOf('    async loadVideoInformation(')
+const end = watch.indexOf('\n    onNativeMetadata(', start)
+assert.ok(start >= 0 && end > start)
+const method = watch.slice(start, end).trim().replace(/^async loadVideoInformation/, 'async function loadVideoInformation').replace(/,\s*$/, '')
+const id = 'abcdefghijk'
+async function exercise(mode, backend = 'local') {
+  const calls = []
+  const fakeWindow = { ftElectron: { getNativePlayerMode: async () => {
+    if (mode === 'reject') throw new Error('synthetic')
+    return mode
+  } } }
+  const fn = new Function('process', 'window', `return (${method})`)({ env: { IS_ELECTRON: true, SUPPORTS_LOCAL_API: true } }, fakeWindow)
+  const ctx = {
+    videoId: id, $route: { params: { id } }, watchLoadGeneration: 0, backendPreference: backend,
+    nativePlaybackExperimental: false, isLoading: true, errorMessage: null,
+    t: key => key, updateTitle: () => calls.push('title'),
+    getVideoInformationLocal: async () => calls.push('local'),
+    getVideoInformationInvidious: () => calls.push('invidious')
+  }
+  await fn.call(ctx)
+  return { ctx, calls }
+}
+async function run() {
+  for (const mode of ['available', 'unavailable', 'reject', 'unexpected']) {
+    const { ctx, calls } = await exercise(mode)
+    assert.ok(!calls.includes('local') && !calls.includes('invidious'), 'experiment never starts old source cycling')
+    assert.equal(ctx.isLoading, false)
+    assert.equal(ctx.nativePlaybackExperimental, mode === 'available')
+    assert.equal(ctx.errorMessage, mode === 'available' ? null : 'Video.Native experiment unavailable')
+  }
+  assert.ok((await exercise('off')).calls.includes('local'))
+  assert.ok((await exercise('off', 'invidious')).calls.includes('invidious'))
+  assert.match(template, /nativePlaybackExperimental && !isLoading && !errorMessage/)
+  assert.match(template, /!nativePlaybackExperimental && !isLoading/)
+  console.log('Native watch experiment selection and no-cycling checks passed offline')
+}
+run().catch(error => { console.error(error); process.exitCode = 1 })

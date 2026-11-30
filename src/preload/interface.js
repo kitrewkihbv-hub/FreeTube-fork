@@ -14,7 +14,7 @@ let currentUpdateSearchInputTextListener
 export default {
   // Opt-in experiment: IDs and geometry only. Media URLs and native handles
   // are never accepted from, or returned to, the renderer.
-  isNativePlayerAvailable: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_AVAILABLE),
+  getNativePlayerMode: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_AVAILABLE),
   startNativePlayer: (videoId, frame) => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_START, videoId, frame),
   stopNativePlayer: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_STOP),
   controlNativePlayer: (command, value) => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_CONTROL, command, value),
@@ -261,6 +261,10 @@ export default {
         handler(externalPlayer, unsupportedActions, isPlaylist)
       })
   },
+
+  // CSS viewport coordinates must be converted to Electron device-independent
+  // points when positioning the experimental native view.
+  getNativePlayerZoomFactor: () => webFrame.getZoomFactor(),
 
   /**
    * @param {number} factor

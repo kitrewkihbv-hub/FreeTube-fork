@@ -118,8 +118,26 @@
             {{ $t('Music.Caption note') }}
           </p>
         </section>
+        <p v-if="nativePlaybackExperimental && !isLoading && !errorMessage">
+          {{ $t('Video.Native experiment label') }}
+        </p>
+        <ft-native-mac-video-player
+          v-if="nativePlaybackExperimental && !isLoading && !errorMessage"
+          :key="videoId"
+          ref="player"
+          :video-id="videoId"
+          :start-time="startTimeSeconds"
+          :autoplay="$store.getters.getAutoplayVideos"
+          class="videoPlayer"
+          @metadata="onNativeMetadata"
+          @error="onNativePlayerError"
+          @loaded="handleVideoLoaded"
+          @playback-state-changed="musicPlaying = $event"
+          @timeupdate="handleTimeUpdate"
+          @ended="handleVideoEnded"
+        />
         <ft-shaka-video-player
-          v-if="!isLoading && (!isUpcoming || playabilityStatus === 'OK') && !errorMessage"
+          v-if="!nativePlaybackExperimental && !isLoading && (!isUpcoming || playabilityStatus === 'OK') && !errorMessage"
           ref="player"
           :manifest-src="manifestSrc"
           :manifest-mime-type="manifestMimeType"
@@ -228,8 +246,14 @@
         </div>
       </div>
     </div>
+    <p
+      v-if="nativePlaybackExperimental && !isLoading && showFamilyFriendlyOnly && !isFamilyFriendly"
+      class="ageRestricted"
+    >
+      {{ $t('Video.Native family mode unavailable') }}
+    </p>
     <ft-age-restricted
-      v-if="(!isLoading && !isFamilyFriendly && showFamilyFriendlyOnly)"
+      v-else-if="(!isLoading && !isFamilyFriendly && showFamilyFriendlyOnly)"
       class="ageRestricted"
     />
     <div
@@ -238,7 +262,7 @@
       class="infoArea"
     >
       <watch-video-info
-        v-if="!isLoading"
+        v-if="!isLoading && (!nativePlaybackExperimental || nativeMetadataReady)"
         :id="videoId"
         :title="videoTitle"
         :channel-id="channelId"
@@ -262,6 +286,7 @@
         :is-unlisted="isUnlisted"
         :content-disclosures="contentDisclosures"
         :can-save-watched-progress="canSaveWatchProgress"
+        :native-experimental="nativePlaybackExperimental"
         class="watchVideo"
         :class="{ theatreWatchVideo: useTheatreMode }"
         @change-format="handleFormatChange"

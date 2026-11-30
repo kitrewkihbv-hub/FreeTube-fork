@@ -1473,7 +1473,11 @@ function runApp() {
       return null
     }
   }
-  ipcMain.handle(IpcChannels.NATIVE_PLAYER_AVAILABLE, event => isNativePlayerCaller(event) && !!getNativePlaybackBroker())
+  ipcMain.handle(IpcChannels.NATIVE_PLAYER_AVAILABLE, event => {
+    if (!isNativePlayerCaller(event)) return 'off'
+    if (process.platform !== 'darwin' || !app.isPackaged || process.env.MACTUBE_NATIVE_PLAYER !== '1') return 'off'
+    return getNativePlaybackBroker() ? 'available' : 'unavailable'
+  })
   ipcMain.handle(IpcChannels.NATIVE_PLAYER_START, (event, videoId, frame) => {
     if (!isNativePlayerCaller(event)) return { status: 'denied' }
     return getNativePlaybackBroker()?.start(event, videoId, frame) ?? { status: 'unavailable' }

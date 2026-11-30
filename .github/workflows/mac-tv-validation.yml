@@ -54,6 +54,11 @@ jobs:
             src/native/mactube-player.mm -o .cache/native-player-probe/testable-player.node
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
           node _scripts/build-native-mac-player.cjs arm64
+      - name: Smoke-test experimental native Vue controls with an offline bridge
+        run: |
+          set -euo pipefail
+          pnpm exec webpack --config _scripts/native-player-ui-smoke.config.cjs
+          pnpm exec electron tests/native-mac-player/electron-native-ui-smoke.cjs
       - name: Verify opt-in native addon in both packaged Mac apps (no release)
         run: |
           set -euo pipefail

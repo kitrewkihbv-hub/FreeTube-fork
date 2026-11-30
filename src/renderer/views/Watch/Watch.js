@@ -5,6 +5,7 @@ import shaka from 'shaka-player'
 import { Utils, YTNodes } from 'youtubei.js'
 import FtLoader from '../../components/FtLoader/FtLoader.vue'
 import FtShakaVideoPlayer from '../../components/FtShakaVideoPlayer/FtShakaVideoPlayer.vue'
+import FtNativeMacVideoPlayer from '../../components/FtNativeMacVideoPlayer/FtNativeMacVideoPlayer.vue'
 import WatchVideoInfo from '../../components/WatchVideoInfo/WatchVideoInfo.vue'
 import WatchVideoChapters from '../../components/WatchVideoChapters/WatchVideoChapters.vue'
 import WatchVideoDescription from '../../components/WatchVideoDescription/WatchVideoDescription.vue'
@@ -74,6 +75,7 @@ export default defineComponent({
   components: {
     'ft-loader': FtLoader,
     'ft-shaka-video-player': FtShakaVideoPlayer,
+    'ft-native-mac-video-player': FtNativeMacVideoPlayer,
     'watch-video-info': WatchVideoInfo,
     'watch-video-chapters': WatchVideoChapters,
     'watch-video-description': WatchVideoDescription,
@@ -113,6 +115,8 @@ export default defineComponent({
       startNextVideoInFullwindow: false,
       startNextVideoInPip: false,
       isLoading: true,
+      nativePlaybackExperimental: false,
+      nativeMetadataReady: false,
       watchLoadGeneration: 0,
       watchLoadingMessage: '',
       watchRecoveryReason: '',
@@ -478,14 +482,7 @@ export default defineComponent({
         this.checkIfPlaylist()
         this.setViewingModeOnRouteChange()
 
-        switch (this.backendPreference) {
-          case 'local':
-            await this.getVideoInformationLocal(playerFallbackStage, recoveryTimestamp !== null)
-            break
-          case 'invidious':
-            this.getVideoInformationInvidious()
-            break
-        }
+        await this.loadVideoInformation(playerFallbackStage, recoveryTimestamp !== null)
       } finally {
         this.isReloadingView = false
         if (this.pendingRouteReload) {
@@ -506,6 +503,8 @@ export default defineComponent({
       this.smartDirect = false
       this.smartNextStage = 0
       this.isLoading = true
+      this.nativePlaybackExperimental = false
+      this.nativeMetadataReady = false
       this.isFamilyFriendly = false
       this.isLive = false
       this.liveChat = null
@@ -564,11 +563,7 @@ export default defineComponent({
       // this has to be below checkIfPlaylist() as theatrePossible needs to know if there is a playlist or not
       this.setViewingModeOnFirstLoad()
 
-      if (!process.env.SUPPORTS_LOCAL_API || this.backendPreference === 'invidious') {
-        this.getVideoInformationInvidious()
-      } else {
-        this.getVideoInformationLocal()
-      }
+      this.loadVideoInformation()
 
       document.removeEventListener('keydown', this.resetAutoplayInterruptionTimeout)
       document.removeEventListener('click', this.resetAutoplayInterruptionTimeout)
@@ -577,6 +572,53 @@ export default defineComponent({
 
       window.addEventListener('beforeunload', this.handleWatchProgressAutoSave)
       this.resetAutoplayInterruptionTimeout()
+    },
+
+    async loadVideoInformation(playerFallbackStage = 0, tryDirectRecovery = false) {
+      const requestedVideoId = this.videoId
+      const generation = ++this.watchLoadGeneration
+      let nativeMode = 'off'
+      if (process.env.IS_ELECTRON) {
+        try { nativeMode = await window.ftElectron.getNativePlayerMode() } catch { nativeMode = 'unavailable' }
+        if (!['off', 'available', 'unavailable'].includes(nativeMode)) nativeMode = 'unavailable'
+      }
+      if (generation !== this.watchLoadGeneration || requestedVideoId !== this.videoId || this.$route.params.id !== requestedVideoId) return
+      if (nativeMode === 'available' || nativeMode === 'unavailable') {
+        // Opt-in means exactly one source, no automatic fallback to the
+        // existing source checker or a different backend.
+        this.nativePlaybackExperimental = nativeMode === 'available'
+        this.thumbnail = `https://i.ytimg.com/vi/${requestedVideoId}/hqdefault.jpg`
+        this.playabilityStatus = 'OK'
+        this.isLoading = false
+        if (nativeMode === 'unavailable') this.errorMessage = this.t('Video.Native experiment unavailable')
+        this.updateTitle()
+        return
+      }
+      if (!process.env.SUPPORTS_LOCAL_API || this.backendPreference === 'invidious') {
+        this.getVideoInformationInvidious()
+      } else {
+        await this.getVideoInformationLocal(playerFallbackStage, tryDirectRecovery)
+      }
+    },
+
+    onNativeMetadata(metadata) {
+      if (!metadata || !this.nativePlaybackExperimental) return
+      this.videoTitle = metadata.title || this.videoId
+      this.channelName = metadata.author || ''
+      this.channelId = metadata.channelId || ''
+      this.videoLengthSeconds = metadata.duration || 0
+      this.isLive = metadata.live === true
+      this.isLiveContent = metadata.live === true
+      this.isFamilyFriendly = metadata.familySafe === true
+      this.nativeMetadataReady = true
+      this.updateTitle()
+    },
+
+    onNativePlayerError() {
+      if (!this.nativePlaybackExperimental) return
+      this.errorMessage = this.t('Video.Native experiment unavailable')
+      this.videoPlayerLoaded = false
+      this.musicPlaying = false
     },
 
     setViewingModeOnFirstLoad: function () {

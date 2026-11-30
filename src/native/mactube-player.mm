@@ -59,7 +59,8 @@ static napi_value attach(napi_env env, napi_callback_info info) {
   view = [[AVPlayerView alloc] initWithFrame:parent.bounds];
   view.autoresizingMask = NSViewNotSizable;
   view.hidden = YES;
-  view.controlsStyle = AVPlayerViewControlsStyleFloating;
+  // MacTube's renderer supplies controls outside this native view.
+  view.controlsStyle = AVPlayerViewControlsStyleNone;
   player = [[AVPlayer alloc] init];
   player.muted = NO;
   view.player = player;

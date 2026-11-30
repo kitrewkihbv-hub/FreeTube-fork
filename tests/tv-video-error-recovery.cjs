@@ -58,7 +58,7 @@ const host = {
   Object.assign(host, {
     backendPreference: 'local', pendingRouteReload: false, defaultVideoFormat: 'legacy', $refs: {},
     handleRouteChange: async () => {}, resetVideoState() {}, checkIfTimestamp() {}, checkIfPlaylist() {}, setViewingModeOnRouteChange() {},
-    getVideoInformationLocal: async () => { host.handlePlayerError(videoError(4)); assert.equal(calls.length, 0) }
+    loadVideoInformation: async () => { host.handlePlayerError(videoError(4)); assert.equal(calls.length, 0) }
   })
   await host.reloadView()
   assert.deepEqual(calls, [[101, 'media']], 'recovery queued during reload is not lost')
