@@ -113,9 +113,11 @@ static napi_value loadFile(napi_env env, napi_callback_info info) {
 static napi_value loadLocalHls(napi_env env, napi_callback_info info) {
   if (!mainThread(env)) return nullptr;
   if (!player) return fail(env, "Native player not attached");
-  size_t argc = 1; napi_value argv[1]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  size_t argc = 2; napi_value argv[2]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
   size_t length = 0;
-  if (argc != 1 || napi_get_value_string_utf8(env, argv[0], nullptr, 0, &length) != napi_ok || length == 0 || length > 2048) return fail(env, "Expected loopback HLS URL");
+  bool autoplay = true;
+  if ((argc != 1 && argc != 2) || (argc == 2 && napi_get_value_bool(env, argv[1], &autoplay) != napi_ok) ||
+      napi_get_value_string_utf8(env, argv[0], nullptr, 0, &length) != napi_ok || length == 0 || length > 2048) return fail(env, "Expected loopback HLS URL");
   std::string value(length + 1, '\0');
   napi_get_value_string_utf8(env, argv[0], value.data(), value.size(), &length);
   value.resize(length);
@@ -126,7 +128,7 @@ static napi_value loadLocalHls(napi_env env, napi_callback_info info) {
     return fail(env, "Untrusted test HLS URL");
   }
   [player replaceCurrentItemWithPlayerItem:makeItem(url.URL)];
-  [player play];
+  if (autoplay) [player play];
   return empty(env);
 }
 
