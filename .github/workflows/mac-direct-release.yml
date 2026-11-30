@@ -97,13 +97,13 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Experimental Build 57 fixes a request-routing mistake: all Smart direct playback clients (including Samsung TV and iOS) now use byte-range GETs instead of Web-style media POSTs. A media 403 can start recovery while the player is paused without waiting for a play event; the replacement remains paused if the old player was paused. Build 56's legacy-to-DASH recovery and quality fix remain. Initial signed-in TV progressive playback may still fail and trigger a source scan. Real YouTube 403s and interrupted playback are not yet verified fixed.
+          Experimental Build 58 tries the existing anonymous Web/SABR player first for ordinary Mac videos when SABR is enabled and legacy format is not explicitly selected. If its response is restricted, incomplete or unavailable, the existing Smart pipeline is tried, including authenticated TV. A Web-first media failure or SABR reload is bounded and falls back to that pipeline. This is an attempt to skip the repeated TV/Samsung/iOS failures observed in Build 57; it does not establish that Web playback, seeking, watch reporting or signed-in-only access will always work. Web playback itself is anonymous; account features and best-effort watch tracking remain separate.
 
-          Signed-in TV is attempted first, with anonymous fallbacks; this is not HLS. Account bearer tokens are confined to YouTube's player endpoint, not media requests. Server-requested SABR backoffs are respected.
+          The server-requested SABR backoff is respected and may still delay playback. SABR-off and explicit legacy preferences retain the prior source order. Live/upcoming or incomplete Web results fall back to the previous selection. This is not HLS. Account bearer tokens are confined to YouTube's player endpoint and are not sent to media requests.
 
           Opt-in MACTUBE_DIAGNOSTICS=1 forwards only fixed, allowlisted source, format availability, coarse codec support and numeric media errors. It also reports a native CDN media HTTP error status when Electron observes one. It does not report URLs, tokens or response bodies, and an absent status does not prove there was no network failure. Do not share signed URLs, credentials or unfiltered logs.
 
-          Offline tests cover request filtering across Smart direct clients, bounded recovery, privacy, quality selection, and macOS Electron/Shaka synthetic playback and seeking. They do not contact YouTube or validate real accounts. Live playback, seeking and sustained recovery still require testing.
+          Offline tests cover Web-first selection, restricted-response and runtime Smart fallback, request filtering, bounded recovery, privacy, and synthetic macOS Electron/Shaka playback and seeking. They do not contact YouTube or validate real accounts. Live playback, seeking and sustained recovery still require testing. Picture-in-picture remains Chromium's native window; resize behavior and limits on the user's Mac have not been verified.
 
           The macOS Übersicht title file at /tmp/mactube_np.txt now has a fourth thumbnail URL field and is updated on in-page navigation. PLAYING means the window has a nonempty page title, not necessarily that media is playing. Page titles can be recorded outside Music. Opening the thumbnail URL contacts YouTube. The file is removed on window close or quit when possible.
 
@@ -117,7 +117,7 @@ jobs:
 
           Download arm64 for Apple Silicon, or the file without arm64 for Intel. MacTube shares the existing FreeTube data directory, so back up your data before upgrading.
           NOTES
-          gh release create mac-build-57 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-57)' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release create mac-build-58 assets/MacTube-0.26.0.dmg assets/MacTube-0.26.0-arm64.dmg assets/MacTube-0.26.0-mac.zip assets/MacTube-0.26.0-arm64-mac.zip --draft --target "$GITHUB_SHA" --title 'MacTube (mac-build-58)' --notes-file "$RUNNER_TEMP/release-notes.md"
 
   scan-and-publish:
     needs: mac-release
@@ -137,7 +137,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p assets
-          gh release download mac-build-57 --pattern '*.zip' --dir assets
+          gh release download mac-build-58 --pattern '*.zip' --dir assets
           test -f assets/MacTube-0.26.0-mac.zip
           test -f assets/MacTube-0.26.0-arm64-mac.zip
       - name: Install ClamAV and update signatures
@@ -165,4 +165,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit mac-build-57 --draft=false
+        run: gh release edit mac-build-58 --draft=false
