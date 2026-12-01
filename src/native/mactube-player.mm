@@ -155,6 +155,18 @@ static bool fixtureN(NSString *value) {
   NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
   return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
+static napi_value fixtureProxyStats(napi_env env, napi_callback_info) {
+  if (!mainThread(env)) return nullptr;
+  if (!fixtureProxy) return fail(env, "Fixture proxy not active");
+  napi_value result; napi_create_object(env, &result);
+  const char *names[] = { "accepted", "rejected", "responses", "playlists", "media", "rewriteFailures" };
+  NSInteger values[] = { fixtureProxy.acceptedCount, fixtureProxy.rejectedCount, fixtureProxy.responseCount,
+    fixtureProxy.playlistCount, fixtureProxy.mediaCount, fixtureProxy.rewriteFailureCount };
+  for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+    napi_value value; napi_create_int32(env, (int32_t)values[i], &value); napi_set_named_property(env, result, names[i], value);
+  }
+  return result;
+}
 static napi_value loadFixtureProxy(napi_env env, napi_callback_info info) {
   if (!mainThread(env)) return nullptr;
   if (!player) return fail(env, "Native player not attached");
@@ -314,6 +326,7 @@ static napi_value init(napi_env env, napi_value exports) {
     { "hasDecodedFrame", nullptr, hasDecodedFrame, nullptr, nullptr, nullptr, napi_default, nullptr },
 #if defined(MACTUBE_HLS_PROXY_TEST)
     { "loadFixtureProxy", nullptr, loadFixtureProxy, nullptr, nullptr, nullptr, napi_default, nullptr },
+    { "fixtureProxyStats", nullptr, fixtureProxyStats, nullptr, nullptr, nullptr, napi_default, nullptr },
 #endif
 #endif
     { "loadHls", nullptr, loadHls, nullptr, nullptr, nullptr, napi_default, nullptr },

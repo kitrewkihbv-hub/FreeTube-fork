@@ -30,6 +30,12 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
 @property(nonatomic, strong) NSURLSession *session;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, MTHLSFixtureRequest *> *requests;
 @property(nonatomic) BOOL stopped;
+@property(nonatomic) NSInteger acceptedCount;
+@property(nonatomic) NSInteger rejectedCount;
+@property(nonatomic) NSInteger responseCount;
+@property(nonatomic) NSInteger playlistCount;
+@property(nonatomic) NSInteger mediaCount;
+@property(nonatomic) NSInteger rewriteFailureCount;
 - (instancetype)initWithPort:(NSInteger)port unsolved:(NSString *)unsolved solved:(NSString *)solved;
 - (NSURL *)proxyURL:(NSURL *)url;
 - (void)stop;
@@ -123,7 +129,8 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
 - (BOOL)resourceLoader:(AVAssetResourceLoader *)resourceLoader shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)loading {
   if (self.stopped || ![NSThread isMainThread]) return NO;
   NSURL *url = [self realURL:loading.request.URL];
-  if (!url) return NO;
+  if (!url) { self.rejectedCount++; return NO; }
+  self.acceptedCount++;
   NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
   request.HTTPMethod = @"GET";
   request.HTTPShouldHandleCookies = NO;
@@ -159,6 +166,7 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
     completionHandler(NSURLSessionResponseCancel);
     return;
   }
+  self.responseCount++;
   record.mime = http.MIMEType.lowercaseString;
   completionHandler(NSURLSessionResponseAllow);
 }
@@ -178,8 +186,9 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
     return;
   }
   BOOL playlist = [record.mime containsString:@"mpegurl"] || [record.url.pathExtension.lowercaseString isEqualToString:@"m3u8"];
+  if (playlist) self.playlistCount++; else self.mediaCount++;
   NSData *data = playlist ? [self rewritePlaylist:record.data base:record.url] : record.data;
-  if (!data) { [record.loading finishLoadingWithError:[NSError errorWithDomain:@"MacTubeFixtureProxy" code:3 userInfo:nil]]; return; }
+  if (!data) { self.rewriteFailureCount++; [record.loading finishLoadingWithError:[NSError errorWithDomain:@"MacTubeFixtureProxy" code:3 userInfo:nil]]; return; }
   AVAssetResourceLoadingContentInformationRequest *info = record.loading.contentInformationRequest;
   if (info) {
     info.contentType = playlist ? @"public.m3u-playlist" : ([record.mime containsString:@"mp4"] ? @"public.mpeg-4" : @"public.mpeg-2-transport-stream");

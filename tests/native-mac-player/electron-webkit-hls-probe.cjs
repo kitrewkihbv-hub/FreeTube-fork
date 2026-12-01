@@ -14,6 +14,7 @@ const id = 'abcdefghijk'
 const fakeManifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/synthetic?signature=fake'
 const watchdog = setTimeout(() => { console.error('WebKit to AVPlayer fixture timed out'); app.exit(1) }, 90000)
 let server, sentinel, win
+let fixtureCounts = () => ({})
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function waitFor(fn, label) {
   for (let i = 0; i < 200; i++) { if (fn()) return; await wait(100) }
@@ -23,6 +24,7 @@ app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
   let playerRequests = 0, playlistRequests = 0, variantRequests = 0, mediaRequests = 0
   let leakedCredentials = 0, sentinelRequests = 0, slowRequests = 0, slowClosed = 0
+  fixtureCounts = () => ({ playerRequests, playlistRequests, variantRequests, mediaRequests, leakedCredentials, sentinelRequests, slowRequests, slowClosed })
   sentinel = createServer((_req, res) => { sentinelRequests++; res.writeHead(200); res.end('unexpected') })
   await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
   const blocked = `http://127.0.0.1:${sentinel.address().port}/stolen`
@@ -118,7 +120,9 @@ app.whenReady().then(async () => {
   console.log('Offline WKWebView -> fixture HLS proxy -> AVPlayer, n rewrite, seek, isolation and cancellation passed')
   app.exit(0)
 }).catch(error => {
-  console.error(`WebKit to AVPlayer fixture failed: ${error.message}`)
+  let diagnostic = {}
+  try { diagnostic = { player: native.snapshot(), proxy: native.fixtureProxyStats(), requests: fixtureCounts() } } catch {}
+  console.error(`WebKit to AVPlayer fixture failed: ${error.message}; fixture-diagnostic=${JSON.stringify(diagnostic)}`)
   try { webkit.stop(); native.destroy(); server?.close(); sentinel?.close(); win?.destroy() } catch {}
   clearTimeout(watchdog); app.exit(1)
 })

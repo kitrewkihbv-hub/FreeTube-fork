@@ -50,7 +50,7 @@ jobs:
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_webkit_probe -DMACTUBE_WEBKIT_TEST=1 \
             -I"$headers" -framework AppKit -framework WebKit src/native/mactube-webkit-probe.mm -o .cache/native-player-probe/webkit.node
           NATIVE_WEBKIT_PROBE="$PWD/.cache/native-player-probe/webkit.node" pnpm exec electron tests/native-mac-player/electron-webkit-extractor-probe.cjs
-      - name: Compile and smoke-test experimental native addon for both Mac architectures
+      - name: Compile and smoke-test native addons and HLS fixture loader on Mac
         run: |
           set -euo pipefail
           node _scripts/build-native-mac-player.cjs x64

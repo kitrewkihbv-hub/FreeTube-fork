@@ -10,6 +10,7 @@ app.whenReady().then(async () => {
   assert.equal(native.loadLocalHls, undefined)
   assert.equal(native.hasDecodedFrame, undefined)
   assert.equal(native.loadFixtureProxy, undefined)
+  assert.equal(native.fixtureProxyStats, undefined)
   const win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   await win.loadURL('data:text/html,<html><body>Offline native addon smoke</body></html>')
   assert.equal(native.attach(win.getNativeWindowHandle()), true)
