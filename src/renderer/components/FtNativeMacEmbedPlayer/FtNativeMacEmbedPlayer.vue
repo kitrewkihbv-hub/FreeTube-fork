@@ -10,15 +10,17 @@
 // Watch page and its bridge methods exist only in the offline fixture preload.
 // Playback controls belong to the embedded player, not this component. Starting
 // the native view does not mean that its remote media has loaded or is playing.
-import { nextTick, onBeforeUnmount, onMounted, useTemplateRef } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'
 
 const props = defineProps({ videoId: { type: String, required: true } })
 const emit = defineEmits(['source-set', 'error'])
 const surface = useTemplateRef('surface')
 let active = true
+let mounted = false
+let generation = 0
 let startRequested = false
 let ready = false
-let stopped = false
+let stopPromise = Promise.resolve()
 let observer = null
 let frameRequest = null
 
@@ -37,27 +39,30 @@ function queueFrame() {
     window.ftElectron.setNativeEmbedFrame(frame).catch(() => {})
   })
 }
-function stop() {
-  active = false
+function reset() {
   ready = false
   if (frameRequest !== null) cancelAnimationFrame(frameRequest)
+  frameRequest = null
   observer?.disconnect()
+  observer = null
   window.removeEventListener('resize', queueFrame)
   window.removeEventListener('scroll', queueFrame, true)
   document.removeEventListener('visibilitychange', queueFrame)
-  if (startRequested && !stopped) {
-    stopped = true
-    window.ftElectron.stopNativeEmbed().catch(() => {})
+  if (startRequested) {
+    startRequested = false
+    stopPromise = stopPromise.then(() => window.ftElectron.stopNativeEmbed()).catch(() => {})
   }
+  return stopPromise
 }
-onMounted(async () => {
-  await nextTick()
-  if (!active || !surface.value) return
+async function start() {
+  const current = ++generation
+  await reset()
+  if (!active || current !== generation || !surface.value) return
   try {
     startRequested = true
     const result = await window.ftElectron.startNativeEmbed(props.videoId, getFrame())
-    if (!active) return
-    if (result.status !== 'source-set') { stop(); emit('error'); return }
+    if (!active || current !== generation) return
+    if (result.status !== 'source-set') { await reset(); if (active && current === generation) emit('error'); return }
     ready = true
     observer = new ResizeObserver(queueFrame)
     observer.observe(surface.value)
@@ -67,8 +72,15 @@ onMounted(async () => {
     queueFrame()
     emit('source-set')
   } catch {
-    if (active) { stop(); emit('error') }
+    if (active && current === generation) { await reset(); if (active && current === generation) emit('error') }
   }
+}
+onMounted(async () => {
+  await nextTick()
+  if (!active || !surface.value) return
+  mounted = true
+  await start()
 })
-onBeforeUnmount(stop)
+watch(() => props.videoId, () => { if (mounted && active) start() })
+onBeforeUnmount(() => { active = false; generation++; reset() })
 </script>
