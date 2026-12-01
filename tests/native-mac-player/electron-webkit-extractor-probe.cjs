@@ -12,6 +12,7 @@ const payload = (videoId, url = manifest) => ({ videoDetails: { videoId }, strea
 const body = obj => JSON.stringify(obj).replaceAll('<', '\\u003c')
 const watchdog = setTimeout(() => { console.error('WebKit fixture timed out'); app.exit(1) }, 45000)
 let server
+let subframeRequests = 0
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function found(expected) {
   for (let i = 0; i < 100; i++) {
@@ -34,6 +35,7 @@ app.whenReady().then(async () => {
       if (scenario === 'slow') setTimeout(send, 800); else send()
       return
     }
+    if (u.pathname === '/child-hit') { subframeRequests++; res.writeHead(204); res.end(); return }
     if (u.pathname !== '/watch') { res.writeHead(404); res.end(); return }
     const scenario = u.searchParams.get('scenario')
     const video = u.searchParams.get('v')
@@ -50,8 +52,8 @@ app.whenReady().then(async () => {
       script = `window.webkit.messageHandlers.mactubeHls.postMessage(${body({ videoId: video, manifestUrl: 'https://manifest.googlevideo.com.evil.invalid/api/manifest/hls_playlist/x' })})`
     } else if (scenario === 'subframe') {
       const message = body({ videoId: video, manifestUrl: manifest })
-      const frame = `<script>window.webkit.messageHandlers.mactubeHls.postMessage(${message})<\/script>`
-      script = `let f=document.createElement('iframe');f.srcdoc=${JSON.stringify(frame)};document.body.appendChild(f)`
+      const frame = `<script>window.webkit.messageHandlers.mactubeHls.postMessage(${message});fetch('/child-hit').catch(()=>{})</script>`
+      script = `let f=document.createElement('iframe');f.srcdoc=${JSON.stringify(frame).replaceAll('<', '\\u003c')};document.body.appendChild(f)`
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
     res.end(`<!doctype html><html><body><script>${script}</script></body></html>`)
@@ -72,6 +74,7 @@ app.whenReady().then(async () => {
     native.start(id, fixture(scenario))
     await wait(500)
     assert.deepEqual(native.snapshot(), { status: 'waiting' }, `${scenario} must not complete extraction`)
+    if (scenario === 'subframe') assert.equal(subframeRequests, 1, 'the subframe actually executed')
     native.stop()
   }
   native.start(id, fixture('slow'))

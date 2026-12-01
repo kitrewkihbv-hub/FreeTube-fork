@@ -60,6 +60,8 @@ jobs:
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             src/native/mactube-player.mm -o .cache/native-player-probe/testable-player.node
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
+          NATIVE_WEBKIT_PROBE="$PWD/.cache/native-player-probe/webkit.node" NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" \
+            pnpm exec electron tests/native-mac-player/electron-webkit-hls-probe.cjs
           node _scripts/build-native-mac-player.cjs arm64
       - name: Smoke-test native Vue controls, sound settings and synthetic audio/video HLS offline
         run: |
