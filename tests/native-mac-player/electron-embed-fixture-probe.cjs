@@ -57,7 +57,7 @@ app.whenReady().then(async () => {
     sandbox: true, contextIsolation: true, nodeIntegration: false,
     preload: path.join(__dirname, 'native-ui-smoke-preload.cjs')
   } })
-  await win.loadURL('data:text/html,<html><body>Offline native embedded player fixture</body></html>')
+  await win.loadURL('data:text/html,<html><body><div id="app"></div>Offline native embedded player fixture</body></html>')
   assert.throws(() => native.attach(Buffer.alloc(0)), /handle/)
   native.attach(win.getNativeWindowHandle())
   assert.throws(() => native.start(0, embedServer.address().port), /Invalid/)
@@ -118,6 +118,18 @@ app.whenReady().then(async () => {
   assert.deepEqual(await call('window.ftElectron.stopNativePlayer()'), { status: 'stopped' })
   assert.equal(native.snapshot(), 'idle'); assert.equal(forbidden, 0)
   assert.deepEqual(await call(`window.ftElectron.controlNativePlayer('frame', ${rect})`), { status: 'denied' })
+
+  // Mount the real (not yet Watch-wired) Vue embed surface, through the same
+  // isolated preload and broker, over the cross-origin local WebKit fixture.
+  await call(fs.readFileSync(path.resolve(__dirname, '../../.cache/native-embed-fixture/renderer.js'), 'utf8'))
+  await waitFor(() => brokerStarts === 2, 'Vue component start')
+  await waitFor(() => native.snapshot() === 'paused', 'Vue embedded video playback')
+  assert.deepEqual(await call('window.nativeEmbedSmoke.events'), ['source-set'])
+  assert.equal(watches, 4); assert.equal(embeds, 4)
+  await call('window.nativeEmbedSmoke.unmount()')
+  await waitFor(() => native.snapshot() === 'idle', 'Vue component teardown')
+  assert.deepEqual(await call(`window.ftElectron.controlNativePlayer('frame', ${rect})`), { status: 'denied' })
+  assert.equal(forbidden, 0)
   fixture.close(); embedServer.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
   console.log('Offline visible WebKit embedded media, geometry, isolation and cancellation fixture passed')
   app.exit(0)

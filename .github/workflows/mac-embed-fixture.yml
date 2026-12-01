@@ -6,6 +6,12 @@ on:
     paths:
       - .github/workflows/mac-embed-fixture.yml
       - src/native/mactube-embed-fixture.mm
+      - src/main/nativePlaybackBroker.cjs
+      - src/main/nativeSingleSourceSession.cjs
+      - src/renderer/components/FtNativeMacEmbedPlayer/**
+      - _scripts/native-embed-fixture.config.cjs
+      - tests/native-mac-player/native-ui-smoke-preload.cjs
+      - tests/native-mac-player/native-embed-fixture-entry.js
       - tests/native-embed-fixture-contract.cjs
       - tests/native-mac-player/electron-embed-fixture-probe.cjs
       - tests/fixtures/synthetic-playback/**
@@ -24,13 +30,15 @@ jobs:
           node-version: 24.x
           package-manager-cache: false
       - name: Install pinned Electron in temporary directory
-        run: npm install --prefix "$RUNNER_TEMP/embed-probe" --no-save --no-audit --no-fund electron@45.3.3
+        run: npm install --prefix "$RUNNER_TEMP/embed-probe" --no-save --no-audit --no-fund electron@45.3.3 vue@3.5.45 vue-loader@17.4.2 webpack@5.112.2 webpack-cli@7.3.1
       - name: Compile and run offline fixture
         run: |
           set -euo pipefail
           headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
           mkdir -p "$RUNNER_TEMP/embed-probe/native"
           node tests/native-embed-fixture-contract.cjs
+          NODE_PATH="$RUNNER_TEMP/embed-probe/node_modules" EMBED_NODE_MODULES="$RUNNER_TEMP/embed-probe/node_modules" \
+            "$RUNNER_TEMP/embed-probe/node_modules/.bin/webpack" --config _scripts/native-embed-fixture.config.cjs
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_embed_fixture -DMACTUBE_EMBED_FIXTURE_TEST=1 \
             -I"$headers" -framework AppKit -framework WebKit src/native/mactube-embed-fixture.mm -o "$RUNNER_TEMP/embed-probe/native/embed.node"
           NODE_PATH="$RUNNER_TEMP/embed-probe/node_modules" NATIVE_EMBED_PROBE="$RUNNER_TEMP/embed-probe/native/embed.node" \
