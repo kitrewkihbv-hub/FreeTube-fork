@@ -77,6 +77,15 @@ async function run() {
   }
   const result = await evaluate("window.ftElectron.startNativeEmbed('invalid', {x: 10, y: 10, width: 320, height: 180}, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
   assert.equal(result?.status, 'invalid-input', 'Packaged IPC reaches the guarded embed broker')
+  // Allow initial SPA navigation/first-run redirection to settle before owning
+  // a native surface; the broker deliberately releases on in-page navigation.
+  let priorHash = null, stableSince = Date.now()
+  for (let i = 0; i < 30; i++) {
+    const hash = await evaluate('location.hash')
+    if (hash !== priorHash) { priorHash = hash; stableSince = Date.now() }
+    if (Date.now() - stableSince >= 2000) break
+    await wait(200)
+  }
   const resolved = await dns.lookup('www.youtube.com', { all: true })
   if (!resolved.length || resolved.some(result => !['127.0.0.1', '::1'].includes(result.address))) throw Error('Synthetic embed DNS guard failed')
   const start = await evaluate("window.ftElectron.startNativeEmbed('abcdefghijk', {x: 10, y: 10, width: 320, height: 180}, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')")
@@ -92,7 +101,10 @@ async function run() {
     await wait(300)
   } while (Date.now() < loadDeadline)
   const stopped = await evaluate("window.ftElectron.stopNativeEmbed('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')")
-  assert.equal(stopped?.status, 'stopped', 'Packaged embed tears down')
+  if (stopped?.status !== 'stopped') {
+    const safe = value => ['denied', 'unavailable', 'ok', 'stopped'].includes(value) ? value : 'unexpected'
+    throw Error(`Packaged embed lost ownership: snapshot=${safe(snapshot?.status)} stop=${safe(stopped?.status)}`)
+  }
   if (snapshot?.status !== 'ok' || snapshot.phase !== 'loaded') {
     const phase = ['preparing', 'loading', 'failed'].includes(snapshot?.phase) ? snapshot.phase : 'unexpected'
     throw Error(`Packaged embed wrapper: ${phase}`)
