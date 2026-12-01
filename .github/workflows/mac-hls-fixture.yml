@@ -14,6 +14,8 @@ on:
       - src/main/nativeLoopbackHlsProxy.cjs
       - src/main/nativeWebHlsResolver.cjs
       - src/main/nativeWebHlsFixtureSession.cjs
+      - src/main/nativePlaybackBroker.cjs
+      - tests/native-mac-player/native-ui-smoke-preload.cjs
       - tests/native-web-hls-fixture-session.cjs
       - tests/native-web-hls-resolver.cjs
       - tests/native-loopback-hls-proxy.cjs
