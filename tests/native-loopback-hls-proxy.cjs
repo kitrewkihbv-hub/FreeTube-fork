@@ -61,6 +61,25 @@ async function main() {
   assert.equal((await get(address.replace(/\/v1\/[a-f0-9]{32}\//, '/v1/' + '0'.repeat(32) + '/'))).status, 404)
   assert(requests.every(({ options }) => options.redirect === 'error' && options.credentials === 'omit' && !options.headers.Cookie && !options.headers.Authorization))
   assert(requests.every(({ url }) => !url.includes('/n/abc/')))
+  const videoSource = 'https://manifest.googlevideo.com/api/manifest/hls_variant/n/xyz/video.m3u8'
+  const bareVod = '#EXTM3U\n#EXT-X-BYTERANGE:3@0\n/len/1500/segment-a.mp4\n/len/2250/segment-b.mp4\n#EXT-X-ENDLIST\n'
+  files.set(videoSource, bareVod)
+  const normalized = await get(videoUrl)
+  assert.equal(normalized.status, 200)
+  assert(normalized.body.includes('#EXT-X-TARGETDURATION:3\n'))
+  assert(normalized.body.includes('#EXTINF:1.500000,\n#EXT-X-BYTERANGE:3@0\n'))
+  assert(normalized.body.includes('#EXTINF:2.250000,\n'))
+  assert(!normalized.body.includes('googlevideo'))
+  for (const invalid of [
+    bareVod.replace('#EXT-X-ENDLIST\n', ''),
+    bareVod.replace('/len/1500/', '/len/0/'),
+    bareVod.replace('/len/1500/', '/len/600001/'),
+    bareVod.replace('/len/1500/', '/len/1500/len/2000/'),
+    bareVod.replace('#EXTM3U\n', '#EXTM3U\n#EXT-X-TARGETDURATION:1\n')
+  ]) {
+    files.set(videoSource, invalid)
+    assert.equal((await get(videoUrl)).status, 502, 'unknown or unsafe durations fail closed')
+  }
   files.set(root.replace('/n/abc/', '/n/xyz/'), '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://evil.test/playlist\n')
   assert.equal((await get(address)).status, 502)
   files.set(root.replace('/n/abc/', '/n/xyz/'), '#EXTM3U\n#EXT-X-DEFINE:NAME="x",VALUE="y"\n')
@@ -93,15 +112,15 @@ async function main() {
   } finally { realRedirect.stop(); upstream.close(); sentinel.close() }
   // Repeated refreshes must not consume new route entries; allocation is
   // transactional if a later URI exceeds the cap or is rejected.
-  let bigPlaylist = '#EXTM3U\n' + Array.from({ length: 4095 }, (_, i) => `segment-${i}.mp4`).join('\n') + '\n'
+  let bigPlaylist = '#EXTM3U\n' + Array.from({ length: 4095 }, (_, i) => `#EXTINF:1,\nsegment-${i}.mp4`).join('\n') + '\n'
   const capped = createLoopbackHlsProxy({ rootUrl: root, fetch: async () => new Response(bigPlaylist) })
   const capUrl = await capped.start()
   const first = await get(capUrl)
   assert.equal(first.status, 200)
   assert.equal((await get(capUrl)).body, first.body)
-  bigPlaylist += 'one-more.mp4\n'
+  bigPlaylist += '#EXTINF:1,\none-more.mp4\n'
   assert.equal((await get(capUrl)).status, 502)
-  bigPlaylist = '#EXTM3U\nsegment-0.mp4\n'
+  bigPlaylist = '#EXTM3U\n#EXTINF:1,\nsegment-0.mp4\n'
   assert.equal((await get(capUrl)).status, 200)
   capped.stop()
   let notifyStarted, fetchSignal

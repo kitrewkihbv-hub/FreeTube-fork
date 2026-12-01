@@ -10,7 +10,9 @@ const video = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playba
 const audio = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/audio.mp4'))
 const root = 'https://manifest.googlevideo.com/api/manifest/hls_variant/fixture/master.m3u8'
 const master = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Synthetic",DEFAULT=YES,AUTOSELECT=YES,URI="/n/abc/audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=160x90,CODECS="avc1.42c00b,mp4a.40.2",AUDIO="audio"\n/n/abc/video.m3u8\n'
-const playlist = (name, data, init) => `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="/n/abc/${name}.mp4",BYTERANGE="${init}@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${data.length - init}@${init}\n/n/abc/${name}.mp4\n#EXT-X-ENDLIST\n`
+const bare = process.env.HLS_FIXTURE_BARE === '1'
+const mediaPath = name => `/n/abc/${bare ? 'len/30000/' : ''}${name}.mp4`
+const playlist = (name, data, init) => `#EXTM3U\n#EXT-X-VERSION:7\n${bare ? '' : '#EXT-X-TARGETDURATION:30\n'}#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="${mediaPath(name)}",BYTERANGE="${init}@0"\n${bare ? '' : '#EXTINF:30.000,\n'}#EXT-X-BYTERANGE:${data.length - init}@${init}\n${mediaPath(name)}\n#EXT-X-ENDLIST\n`
 const counts = { master: 0, videoPlaylist: 0, audioPlaylist: 0, video: 0, audio: 0 }
 let proxy, win
 const watchdog = setTimeout(() => { console.error('Loopback HLS fixture timed out'); app.exit(1) }, 70000)
@@ -26,8 +28,8 @@ async function fetchFixture(url, options) {
   if (url === root) { key = 'master'; body = master }
   else if (url === 'https://manifest.googlevideo.com/n/xyz/video.m3u8') { key = 'videoPlaylist'; body = playlist('video', video, 791) }
   else if (url === 'https://manifest.googlevideo.com/n/xyz/audio.m3u8') { key = 'audioPlaylist'; body = playlist('audio', audio, 728) }
-  else if (url === 'https://manifest.googlevideo.com/n/xyz/video.mp4') { key = 'video'; body = video }
-  else if (url === 'https://manifest.googlevideo.com/n/xyz/audio.mp4') { key = 'audio'; body = audio }
+  else if (url === `https://manifest.googlevideo.com/n/xyz/${bare ? 'len/30000/' : ''}video.mp4`) { key = 'video'; body = video }
+  else if (url === `https://manifest.googlevideo.com/n/xyz/${bare ? 'len/30000/' : ''}audio.mp4`) { key = 'audio'; body = audio }
   else throw Error('unexpected fixture request')
   counts[key]++
   if (options.headers.Range) {

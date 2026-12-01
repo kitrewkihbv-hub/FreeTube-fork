@@ -3,6 +3,9 @@
 // the main process can reject cross-host redirects without exposing signed URLs
 // to the renderer. No cookies or bearer credentials are forwarded. Live use
 // requires further security review and integration; fixture tests only.
+// Missing-EXTINF handling is inspired by SmartTubeIOS (GPL-3.0, revision
+// 6bd85d39ab9458b3dc2582597dc7ed10c2fd8dce), but intentionally fails closed
+// when durations or an explicit VOD end marker are unavailable.
 const http = require('node:http')
 const { randomBytes } = require('node:crypto')
 const { Readable, Transform } = require('node:stream')
@@ -107,10 +110,43 @@ function createLoopbackHlsProxy({ rootUrl, mapping = null, fetch: request }) {
   function commitRoutes(staged) {
     for (const [key, { id, resource }] of staged) { routeIds.set(key, id); routes.set(id, resource) }
   }
+  function normalizeVodDurations(lines, base) {
+    const trimmed = lines.map(line => line.trim())
+    const master = trimmed.some(line => /^#EXT-X-(?:STREAM-INF|I-FRAME-STREAM-INF|MEDIA):/.test(line))
+    const hasDurations = trimmed.some(line => line.startsWith('#EXTINF:'))
+    if (master || hasDurations || !trimmed.some(line => line && !line.startsWith('#'))) return lines
+    // Do not infer an end for a live/event playlist or guess segment lengths.
+    if (!trimmed.includes('#EXT-X-ENDLIST')) throw Error('unsupported playlist')
+    let maxMs = 0
+    const output = []
+    for (let i = 0; i < lines.length; i++) {
+      const line = trimmed[i]
+      if (line && !line.startsWith('#')) {
+        const url = validTarget(line, base)
+        const matches = url ? [...url.pathname.matchAll(/(?:^|\/)len\/(\d{1,9})(?=\/)/g)] : []
+        const ms = matches.length === 1 ? Number(matches[0][1]) : 0
+        if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 600000) throw Error('unsupported duration')
+        maxMs = Math.max(maxMs, ms)
+        // Keep a segment's byte-range tag after the synthesized EXTINF.
+        const duration = `#EXTINF:${(ms / 1000).toFixed(6)},`
+        const previous = output[output.length - 1]?.trim()
+        if (previous?.startsWith('#EXT-X-BYTERANGE:')) output.splice(output.length - 1, 0, duration)
+        else output.push(duration)
+      }
+      output.push(lines[i])
+    }
+    const targets = trimmed.filter(line => line.startsWith('#EXT-X-TARGETDURATION:'))
+    if (targets.length > 1) throw Error('invalid duration')
+    const target = targets.length ? /^#EXT-X-TARGETDURATION:(\d{1,6})$/.exec(targets[0]) : null
+    if (targets.length && (!target || Number(target[1]) < Math.ceil(maxMs / 1000))) throw Error('invalid duration')
+    if (!targets.length) output.splice(1, 0, `#EXT-X-TARGETDURATION:${Math.ceil(maxMs / 1000)}`)
+    return output
+  }
   function rewrite(master, base) {
     if (typeof master !== 'string' || Buffer.byteLength(master, 'utf8') > MAX_PLAYLIST) throw Error('invalid playlist')
-    const lines = master.split(/\r?\n/)
+    let lines = master.split(/\r?\n/)
     if (lines[0]?.trim() !== '#EXTM3U' || lines.length > 20000) throw Error('invalid playlist')
+    lines = normalizeVodDurations(lines, base)
     const staged = new Map()
     let variantNext = false
     const output = lines.map(raw => {
