@@ -10,6 +10,10 @@
 #include <node_api.h>
 #include <cmath>
 #include <string>
+#if defined(MACTUBE_NATIVE_TEST) && defined(MACTUBE_HLS_PROXY_TEST)
+#include "mactube-hls-fixture-proxy.h"
+static MTHLSFixtureProxy *fixtureProxy = nil;
+#endif
 
 static AVPlayerView *view = nil;
 static AVPlayer *player = nil;
@@ -28,6 +32,10 @@ static napi_value empty(napi_env env) { napi_value value; napi_get_undefined(env
 static void destroyPlayer() {
   [player pause];
   [player replaceCurrentItemWithPlayerItem:nil];
+#if defined(MACTUBE_NATIVE_TEST) && defined(MACTUBE_HLS_PROXY_TEST)
+  [fixtureProxy stop];
+  fixtureProxy = nil;
+#endif
   [view removeFromSuperview];
   view.player = nil;
   view = nil;
@@ -132,6 +140,52 @@ static napi_value loadLocalHls(napi_env env, napi_callback_info info) {
   return empty(env);
 }
 
+#if defined(MACTUBE_HLS_PROXY_TEST)
+static NSString *fixtureString(napi_env env, napi_value value, size_t max) {
+  size_t length = 0;
+  if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok || length > max) return nil;
+  std::string text(length + 1, '\0');
+  if (napi_get_value_string_utf8(env, value, text.data(), text.size(), &length) != napi_ok) return nil;
+  text.resize(length);
+  if (text.find('\0') != std::string::npos) return nil;
+  return [NSString stringWithUTF8String:text.c_str()];
+}
+static bool fixtureN(NSString *value) {
+  if (!value || value.length > 256) return false;
+  NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
+  return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+static napi_value loadFixtureProxy(napi_env env, napi_callback_info info) {
+  if (!mainThread(env)) return nullptr;
+  if (!player) return fail(env, "Native player not attached");
+  size_t argc = 3; napi_value argv[3]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  if (argc != 3) return fail(env, "Invalid fixture proxy input");
+  NSString *raw = fixtureString(env, argv[0], 2048);
+  NSString *unsolved = fixtureString(env, argv[1], 256);
+  NSString *solved = fixtureString(env, argv[2], 256);
+  NSURLComponents *components = raw ? [NSURLComponents componentsWithString:raw] : nil;
+  if (!components || ![components.scheme isEqualToString:@"http"] || ![components.host isEqualToString:@"127.0.0.1"] ||
+      !components.port || components.port.integerValue < 1 || components.port.integerValue > 65535 ||
+      ![components.path isEqualToString:@"/fixture.m3u8"] || components.user || components.password || components.fragment ||
+      !fixtureN(unsolved) || !fixtureN(solved) || ((unsolved.length == 0) != (solved.length == 0))) {
+    return fail(env, "Invalid fixture proxy input");
+  }
+  [player pause];
+  [player replaceCurrentItemWithPlayerItem:nil];
+  [fixtureProxy stop];
+  fixtureProxy = [[MTHLSFixtureProxy alloc] initWithPort:components.port.integerValue unsolved:unsolved solved:solved];
+  NSURL *proxyURL = [fixtureProxy proxyURL:components.URL];
+  if (!proxyURL) return fail(env, "Invalid fixture proxy input");
+  AVURLAsset *asset = [AVURLAsset URLAssetWithURL:proxyURL options:nil];
+  [asset.resourceLoader setDelegate:fixtureProxy queue:dispatch_get_main_queue()];
+  AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
+  videoOutput = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{ (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA) }];
+  [item addOutput:videoOutput];
+  [player replaceCurrentItemWithPlayerItem:item];
+  [player play];
+  return empty(env);
+}
+#endif
 #endif // MACTUBE_NATIVE_TEST
 
 // The URL comes exclusively from the main-process resolver, never from IPC.
@@ -258,6 +312,9 @@ static napi_value init(napi_env env, napi_value exports) {
     { "loadFile", nullptr, loadFile, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "loadLocalHls", nullptr, loadLocalHls, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "hasDecodedFrame", nullptr, hasDecodedFrame, nullptr, nullptr, nullptr, napi_default, nullptr },
+#if defined(MACTUBE_HLS_PROXY_TEST)
+    { "loadFixtureProxy", nullptr, loadFixtureProxy, nullptr, nullptr, nullptr, napi_default, nullptr },
+#endif
 #endif
     { "loadHls", nullptr, loadHls, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "snapshot", nullptr, snapshot, nullptr, nullptr, nullptr, napi_default, nullptr },

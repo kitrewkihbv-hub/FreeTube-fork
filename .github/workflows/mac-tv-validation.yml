@@ -60,8 +60,18 @@ jobs:
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             src/native/mactube-player.mm -o .cache/native-player-probe/testable-player.node
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
-          NATIVE_WEBKIT_PROBE="$PWD/.cache/native-player-probe/webkit.node" NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" \
-            pnpm exec electron tests/native-mac-player/electron-webkit-hls-probe.cjs
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_NATIVE_TEST=1 -DMACTUBE_HLS_PROXY_TEST=1 \
+            -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
+            src/native/mactube-player.mm -o .cache/native-player-probe/proxy-player.node
+          if NATIVE_WEBKIT_PROBE="$PWD/.cache/native-player-probe/webkit.node" NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/proxy-player.node" \
+            pnpm exec electron tests/native-mac-player/electron-webkit-hls-probe.cjs > "$RUNNER_TEMP/webkit-hls-fixture.log" 2>&1; then
+            cat "$RUNNER_TEMP/webkit-hls-fixture.log"
+          else
+            cat "$RUNNER_TEMP/webkit-hls-fixture.log"
+            detail=$(grep -aE '^WebKit to AVPlayer fixture (failed|timed out)' "$RUNNER_TEMP/webkit-hls-fixture.log" | tail -1 || true)
+            echo "::error::${detail:-WebKit HLS fixture failed without diagnostic}"
+            exit 1
+          fi
           node _scripts/build-native-mac-player.cjs arm64
       - name: Smoke-test native Vue controls, sound settings and synthetic audio/video HLS offline
         run: |

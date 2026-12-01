@@ -1,6 +1,6 @@
 // Offline end-to-end boundary probe: fixture WKWebView response -> existing
-// single-source session -> test-only loopback HLS adapter -> native AVPlayer.
-// The mapping is deliberately synthetic and is NOT a production HLS proxy.
+// single-source session -> test-only HLS resource loader -> native AVPlayer.
+// The Google Video to loopback mapping is synthetic, not a production route.
 const assert = require('node:assert/strict')
 const { createServer } = require('node:http')
 const { readFileSync } = require('node:fs')
@@ -12,8 +12,8 @@ const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const bytes = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
 const id = 'abcdefghijk'
 const fakeManifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/synthetic?signature=fake'
-const watchdog = setTimeout(() => { console.error('WebKit to AVPlayer fixture timed out'); app.exit(1) }, 60000)
-let server, win
+const watchdog = setTimeout(() => { console.error('WebKit to AVPlayer fixture timed out'); app.exit(1) }, 90000)
+let server, sentinel, win
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function waitFor(fn, label) {
   for (let i = 0; i < 200; i++) { if (fn()) return; await wait(100) }
@@ -21,9 +21,15 @@ async function waitFor(fn, label) {
 }
 app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
-  let playerRequests = 0, playlistRequests = 0, mediaRequests = 0
-  const playlist = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="media.mp4",BYTERANGE="791@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${bytes.length - 791}@791\nmedia.mp4\n#EXT-X-ENDLIST\n`
+  let playerRequests = 0, playlistRequests = 0, variantRequests = 0, mediaRequests = 0
+  let leakedCredentials = 0, sentinelRequests = 0, slowRequests = 0, slowClosed = 0
+  sentinel = createServer((_req, res) => { sentinelRequests++; res.writeHead(200); res.end('unexpected') })
+  await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
+  const blocked = `http://127.0.0.1:${sentinel.address().port}/stolen`
+  const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=320x180\n/n/abc/variant.m3u8\n'
+  const variant = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="/n/abc/media.mp4",BYTERANGE="791@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${bytes.length - 791}@791\n/n/abc/media.mp4\n#EXT-X-ENDLIST\n`
   server = createServer((req, res) => {
+    if (req.headers.cookie || req.headers.authorization) leakedCredentials++
     const u = new URL(req.url, 'http://127.0.0.1')
     if (u.pathname === '/watch') {
       res.writeHead(200, { 'Content-Type': 'text/html' })
@@ -33,8 +39,21 @@ app.whenReady().then(async () => {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ videoDetails: { videoId: id }, streamingData: { hlsManifestUrl: fakeManifest } }))
     } else if (u.pathname === '/fixture.m3u8') {
-      playlistRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(playlist)
-    } else if (u.pathname === '/media.mp4') {
+      playlistRequests++
+      const mode = u.searchParams.get('mode')
+      if (mode === 'redirect') { res.writeHead(302, { Location: blocked }); res.end(); return }
+      if (mode === 'slow') {
+        slowRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.write('#EXTM3U\n')
+        res.on('close', () => { slowClosed++ }); return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' })
+      if (mode === 'evil') res.end(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n${blocked}\n`)
+      else if (mode === 'evil-attribute') res.end(`#EXTM3U\n#EXT-X-MAP:URI="${blocked}"\n#EXTINF:1,\n/n/abc/media.mp4\n`)
+      else if (mode === 'oversized') res.end('#EXTM3U\n' + '#'.repeat(1024 * 1024 + 1))
+      else res.end(master)
+    } else if (u.pathname === '/n/cba/variant.m3u8') {
+      variantRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(variant)
+    } else if (u.pathname === '/n/cba/media.mp4') {
       mediaRequests++
       const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/)
       const start = range ? Number(range[1]) : 0
@@ -63,7 +82,7 @@ app.whenReady().then(async () => {
     },
     adapter: {
       attach: (handle, frame) => { const ok = native.attach(handle); native.setFrame(frame.x, frame.y, frame.width, frame.height); return ok },
-      load: url => { assert.equal(url, fakeManifest); loads++; native.loadLocalHls(`${base}/fixture.m3u8`) },
+      load: url => { assert.equal(url, fakeManifest); loads++; native.loadFixtureProxy(`${base}/fixture.m3u8`, 'abc', 'cba') },
       destroy: () => native.destroy()
     }
   })
@@ -75,14 +94,31 @@ app.whenReady().then(async () => {
   native.seek(12)
   await waitFor(() => native.snapshot().seconds > 12.25, 'seek')
   native.pause(); await waitFor(() => native.snapshot().rate === 0, 'pause')
-  assert.ok(playlistRequests > 0 && mediaRequests > 0)
+  assert.ok(playlistRequests > 0 && variantRequests > 0 && mediaRequests > 0, 'master, variant and media reached the proxy with solved n')
+  assert.equal(leakedCredentials, 0)
   session.stop(); assert.throws(() => native.snapshot(), /not attached/)
   assert.deepEqual(webkit.snapshot(), { status: 'idle' })
-  server.close(); win.destroy(); clearTimeout(watchdog)
-  console.log('Offline WKWebView response -> synthetic HLS mapping -> AVPlayer, decoded frame and seek passed')
+  assert.equal(native.attach(win.getNativeWindowHandle()), true)
+  native.setFrame(20, 20, 320, 180)
+  for (const invalid of ['https://example.invalid/fixture.m3u8', `${base}/elsewhere`, `http://user@127.0.0.1:${server.address().port}/fixture.m3u8`]) {
+    assert.throws(() => native.loadFixtureProxy(invalid, '', ''), /Invalid fixture proxy input/)
+  }
+  assert.throws(() => native.loadFixtureProxy(`${base}/fixture.m3u8`, 'abc/', 'cba'), /Invalid fixture proxy input/)
+  for (const mode of ['evil', 'evil-attribute', 'redirect', 'oversized']) {
+    native.loadFixtureProxy(`${base}/fixture.m3u8?mode=${mode}`, '', '')
+    await waitFor(() => native.snapshot().status === 2, `${mode} rejected`)
+    assert.equal(sentinelRequests, 0, `${mode} must not contact another origin`)
+  }
+  native.loadFixtureProxy(`${base}/fixture.m3u8?mode=slow`, '', '')
+  await waitFor(() => slowRequests > 0, 'slow request started')
+  native.destroy()
+  await waitFor(() => slowClosed > 0, 'slow request cancelled')
+  assert.equal(sentinelRequests, 0); assert.equal(leakedCredentials, 0)
+  server.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
+  console.log('Offline WKWebView -> fixture HLS proxy -> AVPlayer, n rewrite, seek, isolation and cancellation passed')
   app.exit(0)
 }).catch(error => {
   console.error(`WebKit to AVPlayer fixture failed: ${error.message}`)
-  try { webkit.stop(); native.destroy(); server?.close(); win?.destroy() } catch {}
+  try { webkit.stop(); native.destroy(); server?.close(); sentinel?.close(); win?.destroy() } catch {}
   clearTimeout(watchdog); app.exit(1)
 })
