@@ -208,7 +208,7 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
     if (self.trace.count < 20) [self.trace addObject:@{ @"playlist": @(playlist), @"size": @(data.length),
       @"requestedOffset": @(request.requestedOffset), @"currentOffset": @(request.currentOffset),
       @"requestedLength": @(request.requestedLength), @"all": @(request.requestsAllDataToEndOfResource), @"count": @(count) }];
-    [request respondWithData:[data subdataWithRange:NSMakeRange((NSUInteger)offset, count)]];
+    [request respondWithData:data]; // Fixture diagnostic: compare upstream full-response behavior.
   }
   [record.loading finishLoading];
 }
