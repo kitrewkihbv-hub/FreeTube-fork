@@ -6,9 +6,11 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { app, BrowserWindow, ipcMain } = require('electron')
 const { createNativePlaybackBroker } = require('../../src/main/nativePlaybackBroker.cjs')
+const { createAnonymousEmbedDocument } = require('../../src/main/nativeYoutubeEmbedExperiment.cjs')
 const native = require(path.resolve(process.env.NATIVE_EMBED_PROBE))
 const bytes = fs.readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
 let fixture, embedServer, sentinel, win, forbidden = 0, watches = 0, embeds = 0, media = 0, redirects = 0
+let wrapperMode = 'spoof-test', cspHits = 0
 const watchCookies = [], embedCookies = []
 const watchdog = setTimeout(() => { console.error('Embedded fixture timed out'); app.exit(1) }, 45000)
 app.on('window-all-closed', () => {})
@@ -22,10 +24,23 @@ app.whenReady().then(async () => {
   await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
   const serve = (req, res) => {
     const isWrapper = req.socket.localPort === fixture.address().port
+    if (isWrapper && req.url === '/wrapper-csp-hit') { cspHits++; res.end(); return }
     if (isWrapper && req.url === '/watch') {
       watches++; watchCookies.push(!!req.headers.cookie?.includes('fixture_embed=synthetic'))
       res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store', 'Set-Cookie': 'fixture_embed=synthetic; Path=/; HttpOnly; SameSite=Lax' })
-      res.end(`<!doctype html><html><body style="margin:0"><script>window.webkit.messageHandlers.fixture.postMessage('playing')</script><iframe src="http://127.0.0.1:${embedServer.address().port}/embed" style="border:0;width:320px;height:180px" allow="autoplay"></iframe><iframe src="http://127.0.0.1:${sentinel.address().port}/blocked"></iframe></body></html>`); return
+      if (wrapperMode === 'document') {
+        // Test-only mapping: the real builder never accepts a fixture URL.
+        // Replace its YouTube iframe and CSP destination with our second local
+        // port so actual WebKit can exercise the wrapper without network access.
+        const doc = createAnonymousEmbedDocument('abcdefghijk', { wrapperPort: fixture.address().port })
+        const expected = `src="${doc.embedUrl.replaceAll('&', '&amp;')}"`
+        assert(doc.html.includes(expected))
+        const html = doc.html.replace('frame-src https://www.youtube.com', `frame-src http://127.0.0.1:${embedServer.address().port}`)
+          .replace(expected, `src="http://127.0.0.1:${embedServer.address().port}/embed"`)
+          .replace('</body>', '<img src="/wrapper-csp-hit"><script>fetch("/wrapper-csp-hit")</script></body>')
+        res.end(html)
+      } else res.end(`<!doctype html><html><body style="margin:0"><script>window.webkit.messageHandlers.fixture.postMessage('playing')</script><iframe src="http://127.0.0.1:${embedServer.address().port}/embed" style="border:0;width:320px;height:180px" allow="autoplay"></iframe><iframe src="http://127.0.0.1:${sentinel.address().port}/blocked"></iframe></body></html>`)
+      return
     }
     if (isWrapper) { res.writeHead(404); res.end(); return }
     if (req.url === '/embed') {
@@ -88,6 +103,7 @@ app.whenReady().then(async () => {
   assert.deepEqual(embedCookies, [true, true], 'within-session cookies are functional but do not carry over')
   assert.equal(watches, 2); assert.equal(embeds, 2); assert.equal(forbidden, 0)
   native.destroy(); assert.equal(native.snapshot(), 'idle')
+  wrapperMode = 'document'
 
   // Test-only session and guarded existing broker: renderer can supply a
   // video ID and geometry, never the fixture ports, URL or native handle.
@@ -145,6 +161,7 @@ app.whenReady().then(async () => {
   assert.equal(native.snapshot(), 'idle', 'late start cannot revive a destroyed surface')
   assert.deepEqual(await call('window.nativeEmbedSmoke.events'), ['source-set', 'source-set'], 'late start emits no success or error after unmount')
   assert.equal(forbidden, 0)
+  assert.equal(cspHits, 0, 'wrapper CSP blocks inline scripts and images even on an allowed fixture origin')
   fixture.close(); embedServer.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
   console.log('Offline visible WebKit embedded media, geometry, isolation and cancellation fixture passed')
   app.exit(0)
