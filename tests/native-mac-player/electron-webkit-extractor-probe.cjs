@@ -30,6 +30,7 @@ async function found(expected, playerId) {
 app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
   sentinel = http.createServer((_req, res) => { deniedRequests++; res.writeHead(204); res.end() })
+  sentinel.on('upgrade', (_req, socket) => { deniedRequests++; socket.destroy() })
   await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
   const blocked = `http://127.0.0.1:${sentinel.address().port}/blocked`
   server = http.createServer((req, res) => {
@@ -61,7 +62,7 @@ app.whenReady().then(async () => {
       script = `window.webkit.messageHandlers.mactubeHls.postMessage(${body({ videoId: video, manifestUrl: 'https://manifest.googlevideo.com.evil.invalid/api/manifest/hls_playlist/x' })})`
     } else if (scenario === 'restricted') {
       const message = body({ videoId: video, manifestUrl: manifest })
-      script = `fetch('/allowed-hit').catch(()=>{});fetch(${JSON.stringify(blocked)}).catch(()=>{});fetch('/redirect').catch(()=>{});try{navigator.sendBeacon(${JSON.stringify(blocked)},'synthetic')}catch(e){};let image=new Image();image.src=${JSON.stringify(blocked)};document.body.appendChild(image);setTimeout(()=>window.webkit.messageHandlers.mactubeHls.postMessage(${message}),1000)`
+      script = `fetch('/allowed-hit').catch(()=>{});fetch(${JSON.stringify(blocked)}).catch(()=>{});fetch('/redirect').catch(()=>{});try{navigator.sendBeacon(${JSON.stringify(blocked)},'synthetic')}catch(e){};try{new WebSocket(${JSON.stringify(blocked.replace('http:', 'ws:'))})}catch(e){};let image=new Image();image.src=${JSON.stringify(blocked)};document.body.appendChild(image);let child=document.createElement('iframe');child.src=${JSON.stringify(blocked)};document.body.appendChild(child);setTimeout(()=>window.webkit.messageHandlers.mactubeHls.postMessage(${message}),1000)`
     } else if (scenario === 'subframe') {
       const message = body({ videoId: video, manifestUrl: manifest })
       const frame = `<script>window.webkit.messageHandlers.mactubeHls.postMessage(${message});fetch('/child-hit').catch(()=>{})</script>`
