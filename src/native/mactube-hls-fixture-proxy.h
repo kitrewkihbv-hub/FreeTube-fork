@@ -194,7 +194,7 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
   if (info) {
     info.contentType = playlist ? @"public.m3u-playlist" : ([record.mime containsString:@"mp4"] ? @"public.mpeg-4" : @"public.mpeg-2-transport-stream");
     info.contentLength = (long long)data.length;
-    info.byteRangeAccessSupported = YES;
+    info.byteRangeAccessSupported = NO;
   }
   AVAssetResourceLoadingDataRequest *request = record.loading.dataRequest;
   if (request) {
