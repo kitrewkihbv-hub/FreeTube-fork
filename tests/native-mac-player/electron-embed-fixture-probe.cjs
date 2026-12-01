@@ -1,0 +1,74 @@
+// Offline visible WKWebView + embedded synthetic media fixture. This never
+// contacts YouTube and is not evidence of embed compatibility or audible sound.
+const assert = require('node:assert/strict')
+const http = require('node:http')
+const fs = require('node:fs')
+const path = require('node:path')
+const { app, BrowserWindow } = require('electron')
+const native = require(path.resolve(process.env.NATIVE_EMBED_PROBE))
+const bytes = fs.readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
+let fixture, sentinel, win, forbidden = 0, watches = 0, embeds = 0, media = 0, redirects = 0
+const watchdog = setTimeout(() => { console.error('Embedded fixture timed out'); app.exit(1) }, 45000)
+app.on('window-all-closed', () => {})
+async function waitFor(predicate, label) {
+  const end = Date.now() + 12000
+  while (Date.now() < end) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 50)) }
+  throw Error(`${label} timed out: ${native.snapshot()}`)
+}
+app.whenReady().then(async () => {
+  sentinel = http.createServer((_req, res) => { forbidden++; res.end() })
+  await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
+  fixture = http.createServer((req, res) => {
+    if (req.url === '/watch') {
+      watches++; res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' })
+      res.end('<!doctype html><html><body style="margin:0"><iframe src="/embed" style="border:0;width:320px;height:180px" allow="autoplay"></iframe></body></html>'); return
+    }
+    if (req.url === '/embed') {
+      embeds++; res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' })
+      res.end(`<!doctype html><html><body style="margin:0"><video id="v" muted playsinline controls width="320" height="180" src="/media.mp4"></video><script>
+        fetch('/redirect').catch(()=>{});let img=new Image();img.src='http://127.0.0.1:${sentinel.address().port}/blocked';
+        const v=document.getElementById('v');let reported=false;
+        v.addEventListener('timeupdate',()=>{if(!reported && v.currentTime > 0.5){reported=true;window.webkit.messageHandlers.fixture.postMessage('playing');v.pause();window.webkit.messageHandlers.fixture.postMessage('paused')}});
+        v.play().catch(()=>{});
+      </script></body></html>`); return
+    }
+    if (req.url === '/redirect') { redirects++; res.writeHead(302, { Location: `http://127.0.0.1:${sentinel.address().port}/blocked` }); res.end(); return }
+    if (req.url === '/media.mp4') {
+      media++; const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '')
+      const start = range ? Number(range[1]) : 0, end = range && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1
+      if (start > end || start >= bytes.length) { res.writeHead(416); res.end(); return }
+      res.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1,
+        ...(range ? { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` } : {}) })
+      res.end(bytes.subarray(start, end + 1)); return
+    }
+    res.writeHead(404); res.end()
+  })
+  await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve))
+  win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
+  await win.loadURL('data:text/html,<html><body>Offline native embedded player fixture</body></html>')
+  assert.throws(() => native.attach(Buffer.alloc(0)), /handle/)
+  native.attach(win.getNativeWindowHandle())
+  assert.throws(() => native.start(0), /Invalid/)
+  assert.throws(() => native.setFrame(0, 0, -1, 100), /Invalid/)
+  assert.equal(native.setFrame(20, 20, 320, 180), true)
+  assert.equal(native.setFrame(-1, 20, 320, 180), false)
+  assert.equal(native.setFrame(20, 20, 320, 180), true)
+  // Stop while content rules are compiling; the obsolete start must never load.
+  native.start(fixture.address().port); native.destroy()
+  native.attach(win.getNativeWindowHandle()); native.setFrame(20, 20, 320, 180)
+  native.start(fixture.address().port)
+  await waitFor(() => native.snapshot() === 'paused', 'fixture playback and pause')
+  await new Promise(resolve => setTimeout(resolve, 500))
+  assert.equal(watches, 1, 'cancelled startup must not load an extra page')
+  assert.equal(embeds, 1, 'one embedded player, no source cycling')
+  assert(media > 0 && redirects > 0)
+  assert.equal(forbidden, 0, 'fixture content rules block other loopback ports and redirects')
+  native.destroy(); assert.equal(native.snapshot(), 'idle')
+  fixture.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
+  console.log('Offline visible WebKit embedded media, geometry, isolation and cancellation fixture passed')
+  app.exit(0)
+}).catch(error => {
+  console.error(`Embedded fixture failed: ${error.message}; watches=${watches}; embeds=${embeds}; media=${media}; redirects=${redirects}; forbidden=${forbidden}`)
+  try { native.destroy(); fixture?.close(); sentinel?.close(); win?.destroy() } catch {}
+  clearTimeout(watchdog); app.exit(1)
+})

@@ -1,0 +1,13 @@
+// Static isolation checks only; actual WebKit behavior requires the macOS fixture.
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const native = fs.readFileSync('src/native/mactube-embed-fixture.mm', 'utf8')
+const builder = fs.readFileSync('_scripts/build-native-mac-player.cjs', 'utf8')
+const build = fs.readFileSync('_scripts/build.mjs', 'utf8')
+assert.match(native, /#if !defined\(MACTUBE_EMBED_FIXTURE_TEST\)/)
+assert.match(native, /nonPersistentDataStore/)
+assert.match(native, /127\[\.\]0\[\.\]0\[\.\]1/)
+assert.match(native, /WKContentRuleList/)
+assert.match(native, /message\.frameInfo\.isMainFrame/)
+assert.doesNotMatch(builder + build, /mactube-embed-fixture|MACTUBE_EMBED_FIXTURE_TEST/)
+console.log('Offline native embed fixture build isolation contracts passed')
