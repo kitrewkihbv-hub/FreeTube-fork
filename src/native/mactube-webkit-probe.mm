@@ -40,7 +40,7 @@ static bool validManifest(NSString *value) {
 @property(nonatomic, copy) NSString *status;
 @property(nonatomic) NSInteger port;
 @property(nonatomic) NSUInteger generation;
-- (BOOL)start:(NSString *)videoId fixture:(NSString *)fixture;
+- (BOOL)start:(NSString *)videoId fixture:(NSString *)fixture restricted:(BOOL)restricted;
 - (void)stop;
 @end
 
@@ -71,7 +71,7 @@ static bool validManifest(NSString *value) {
   self.playerId = nil;
   self.status = @"idle";
 }
-- (BOOL)start:(NSString *)videoId fixture:(NSString *)fixture {
+- (BOOL)start:(NSString *)videoId fixture:(NSString *)fixture restricted:(BOOL)restricted {
   if (!validID(videoId) || ![fixture isKindOfClass:[NSString class]] || fixture.length > 2048) return NO;
   NSURLComponents *parts = [NSURLComponents componentsWithString:fixture];
   if (!parts || ![parts.scheme isEqualToString:@"http"] || ![parts.host isEqualToString:@"127.0.0.1"] ||
@@ -86,13 +86,6 @@ static bool validManifest(NSString *value) {
   [controller addScriptMessageHandler:self name:@"mactubeHls"];
   NSString *source = [NSString stringWithUTF8String:kWebKitHlsInterceptor];
   [controller addUserScript:[[WKUserScript alloc] initWithSource:source injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
-  WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
-  config.userContentController = controller;
-  config.websiteDataStore = self.store;
-  WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(-1, -1, 1, 1) configuration:config];
-  self.webView = wv;
-  wv.navigationDelegate = self;
-  [wv loadRequest:[NSURLRequest requestWithURL:parts.URL]];
   NSUInteger generation = self.generation;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
     if (self.generation == generation && [self.status isEqualToString:@"waiting"]) {
@@ -100,6 +93,50 @@ static bool validManifest(NSString *value) {
       self.status = @"timeout";
     }
   });
+  void (^load)(WKContentRuleList *) = ^(WKContentRuleList *rules) {
+    if (self.generation != generation || ![self.status isEqualToString:@"waiting"]) return;
+    if (rules) [controller addContentRuleList:rules];
+    WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    config.userContentController = controller;
+    config.websiteDataStore = self.store;
+    WKWebView *wv = [[WKWebView alloc] initWithFrame:NSMakeRect(-1, -1, 1, 1) configuration:config];
+    self.webView = wv;
+    wv.navigationDelegate = self;
+    [wv loadRequest:[NSURLRequest requestWithURL:parts.URL]];
+  };
+  if (!restricted) { load(nil); return YES; }
+
+  // Test-only content-rule experiment: block every network resource except
+  // this exact loopback fixture origin. This is not a complete network sandbox
+  // and is not a live YouTube allowlist. Never fail open on compile errors.
+  NSString *filter = [NSString stringWithFormat:@"^http://127[.]0[.]0[.]1:%ld/", (long)self.port];
+  NSArray *rules = @[
+    @{ @"trigger": @{ @"url-filter": @".*" }, @"action": @{ @"type": @"block" } },
+    @{ @"trigger": @{ @"url-filter": filter }, @"action": @{ @"type": @"ignore-previous-rules" } }
+  ];
+  NSData *encoded = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
+  NSString *json = encoded ? [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] : nil;
+  NSString *identifier = [NSString stringWithFormat:@"mactube-fixture-%@", NSUUID.UUID.UUIDString];
+  NSURL *directory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:identifier] isDirectory:YES];
+  NSError *error = nil;
+  BOOL madeDirectory = [[NSFileManager defaultManager] createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error];
+  WKContentRuleListStore *store = madeDirectory ? [WKContentRuleListStore storeWithURL:directory] : nil;
+  if (!json || !store) {
+    [[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+    self.status = @"policy-failed";
+    return YES;
+  }
+  [store compileContentRuleListForIdentifier:identifier encodedContentRuleList:json completionHandler:^(WKContentRuleList *list, NSError *compileError) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (self.generation == generation && [self.status isEqualToString:@"waiting"]) {
+        if (compileError || !list) self.status = @"policy-failed";
+        else load(list);
+      }
+      [store removeContentRuleListForIdentifier:identifier completionHandler:^(__unused NSError *removeError) {
+        [[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+      }];
+    });
+  }];
   return YES;
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
@@ -142,8 +179,10 @@ static NSString *readString(napi_env env, napi_value value, size_t max) {
 }
 static napi_value start(napi_env env, napi_callback_info info) {
   if (!checkThread(env)) return nullptr;
-  size_t argc = 2; napi_value argv[2]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
-  if (argc != 2 || ![probe start:readString(env, argv[0], 11) fixture:readString(env, argv[1], 2048)]) return failure(env, "Invalid offline fixture");
+  size_t argc = 3; napi_value argv[3]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  bool restricted = false;
+  if ((argc != 2 && argc != 3) || (argc == 3 && napi_get_value_bool(env, argv[2], &restricted) != napi_ok) ||
+      ![probe start:readString(env, argv[0], 11) fixture:readString(env, argv[1], 2048) restricted:restricted]) return failure(env, "Invalid offline fixture");
   return undefined(env);
 }
 static napi_value stop(napi_env env, napi_callback_info) { if (!checkThread(env)) return nullptr; [probe stop]; return undefined(env); }

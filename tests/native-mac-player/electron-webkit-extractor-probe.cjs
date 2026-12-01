@@ -11,8 +11,8 @@ const manifest2 = 'https://manifest.googlevideo.com/api/manifest/hls_variant/syn
 const payload = (videoId, url = manifest) => ({ videoDetails: { videoId }, streamingData: { hlsManifestUrl: url } })
 const body = obj => JSON.stringify(obj).replaceAll('<', '\\u003c')
 const watchdog = setTimeout(() => { console.error('WebKit fixture timed out'); app.exit(1) }, 45000)
-let server
-let subframeRequests = 0, slowRequests = 0, slowResponses = 0
+let server, sentinel
+let subframeRequests = 0, slowRequests = 0, slowResponses = 0, allowedRequests = 0, redirectRequests = 0, deniedRequests = 0
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function waitUntil(predicate) {
   for (let i = 0; i < 50; i++) { if (predicate()) return; await wait(50) }
@@ -29,6 +29,9 @@ async function found(expected, playerId) {
 }
 app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
+  sentinel = http.createServer((_req, res) => { deniedRequests++; res.writeHead(204); res.end() })
+  await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
+  const blocked = `http://127.0.0.1:${sentinel.address().port}/blocked`
   server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1')
     if (u.pathname === '/youtubei/v1/player') {
@@ -40,6 +43,8 @@ app.whenReady().then(async () => {
       return
     }
     if (u.pathname === '/child-hit') { subframeRequests++; res.writeHead(204); res.end(); return }
+    if (u.pathname === '/allowed-hit') { allowedRequests++; res.writeHead(204); res.end(); return }
+    if (u.pathname === '/redirect') { redirectRequests++; res.writeHead(302, { Location: blocked }); res.end(); return }
     if (u.pathname !== '/watch') { res.writeHead(404); res.end(); return }
     const scenario = u.searchParams.get('scenario')
     const video = u.searchParams.get('v')
@@ -54,6 +59,9 @@ app.whenReady().then(async () => {
       script = `fetch('/youtubei/v1/player?scenario=wrong&v=${video}', {method:'POST'}).catch(()=>{})`
     } else if (scenario === 'untrusted') {
       script = `window.webkit.messageHandlers.mactubeHls.postMessage(${body({ videoId: video, manifestUrl: 'https://manifest.googlevideo.com.evil.invalid/api/manifest/hls_playlist/x' })})`
+    } else if (scenario === 'restricted') {
+      const message = body({ videoId: video, manifestUrl: manifest })
+      script = `fetch('/allowed-hit').catch(()=>{});fetch(${JSON.stringify(blocked)}).catch(()=>{});fetch('/redirect').catch(()=>{});try{navigator.sendBeacon(${JSON.stringify(blocked)},'synthetic')}catch(e){};let image=new Image();image.src=${JSON.stringify(blocked)};document.body.appendChild(image);setTimeout(()=>window.webkit.messageHandlers.mactubeHls.postMessage(${message}),1000)`
     } else if (scenario === 'subframe') {
       const message = body({ videoId: video, manifestUrl: manifest })
       const frame = `<script>window.webkit.messageHandlers.mactubeHls.postMessage(${message});fetch('/child-hit').catch(()=>{})</script>`
@@ -81,6 +89,13 @@ app.whenReady().then(async () => {
     if (scenario === 'subframe') assert.equal(subframeRequests, 1, 'the subframe actually executed')
     native.stop()
   }
+  assert.throws(() => native.start(id, fixture('fetch'), 'yes'), /Invalid offline fixture/)
+  native.start(id, fixture('restricted'), true)
+  await found(manifest)
+  await waitUntil(() => allowedRequests > 0 && redirectRequests > 0)
+  await wait(300)
+  assert.equal(deniedRequests, 0, 'restricted fixture blocks other ports and redirects')
+  native.stop()
   native.start(id, fixture('none'))
   for (let i = 0; i < 100 && native.snapshot().status === 'waiting'; i++) await wait(100)
   assert.deepEqual(native.snapshot(), { status: 'timeout' }, 'silent fixture times out without another source')
@@ -92,12 +107,12 @@ app.whenReady().then(async () => {
   await waitUntil(() => slowResponses === 1)
   await wait(150)
   assert.deepEqual(native.snapshot(), { status: 'found', manifestUrl: manifest2 }, 'old response cannot overwrite newer extraction')
-  native.stop(); server.close(); clearTimeout(watchdog)
-  console.log('Offline WKWebView fixture: fetch, XHR, initial response, origin/video checks and cancellation passed')
+  native.stop(); server.close(); sentinel.close(); clearTimeout(watchdog)
+  console.log('Offline WKWebView fixture: fetch, XHR, initial response, origin/video checks, content rules and cancellation passed')
   app.exit(0)
 }).catch(error => {
   // All fixture values are synthetic. Do not print real page/network payloads.
   console.error(`WebKit fixture failed: ${error.message}`)
-  try { native.stop(); server?.close() } catch {}
+  try { native.stop(); server?.close(); sentinel?.close() } catch {}
   clearTimeout(watchdog); app.exit(1)
 })
