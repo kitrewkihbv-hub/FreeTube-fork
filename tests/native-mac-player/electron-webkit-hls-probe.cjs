@@ -96,7 +96,7 @@ app.whenReady().then(async () => {
   native.seek(12)
   await waitFor(() => native.snapshot().seconds > 12.25, 'seek')
   native.pause(); await waitFor(() => native.snapshot().rate === 0, 'pause')
-  assert.ok(playlistRequests > 0 && (process.env.HLS_FIXTURE_SINGLE === '1' || variantRequests > 0) && mediaRequests > 0, 'playlists and media reached the proxy with solved n')
+  assert.ok(playlistRequests > 0 && (process.env.HLS_FIXTURE_SINGLE === '1' || variantRequests > 0) && mediaRequests > 0, 'fixture playlists and media used the solved n')
   assert.equal(leakedCredentials, 0)
   session.stop(); assert.throws(() => native.snapshot(), /not attached/)
   assert.deepEqual(webkit.snapshot(), { status: 'idle' })

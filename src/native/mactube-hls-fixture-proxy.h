@@ -65,7 +65,7 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
   return c && [c.scheme.lowercaseString isEqualToString:@"http"] && [c.host isEqualToString:@"127.0.0.1"] &&
     c.port && c.port.integerValue == self.port && !c.user && !c.password && !c.fragment && c.URL;
 }
-- (NSURL *)proxyURL:(NSURL *)url {
+- (NSURL *)mappedURL:(NSURL *)url {
   if (![self trusted:url]) return nil;
   NSURLComponents *c = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
   if (self.unsolved.length && self.solved.length) {
@@ -73,6 +73,12 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
     NSString *to = [NSString stringWithFormat:@"/n/%@/", self.solved];
     c.percentEncodedPath = [c.percentEncodedPath stringByReplacingOccurrencesOfString:from withString:to];
   }
+  return c.URL;
+}
+- (NSURL *)proxyURL:(NSURL *)url {
+  NSURL *mapped = [self mappedURL:url];
+  if (!mapped) return nil;
+  NSURLComponents *c = [NSURLComponents componentsWithURL:mapped resolvingAgainstBaseURL:NO];
   c.scheme = MTFixtureScheme;
   return c.URL;
 }
@@ -82,22 +88,25 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
   c.scheme = @"http";
   return [self trusted:c.URL] ? c.URL : nil;
 }
-- (NSString *)rewriteURI:(NSString *)value base:(NSURL *)base {
+- (NSString *)rewriteURI:(NSString *)value base:(NSURL *)base playlist:(BOOL)playlist {
   if (!value.length || value.length > 16000 || [value rangeOfCharacterFromSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) return nil;
   NSURL *resolved = [[NSURL URLWithString:value relativeToURL:base] absoluteURL];
-  return [self proxyURL:resolved].absoluteString;
+  // Like upstream, only playlist URLs use the custom scheme. AVPlayer fetches
+  // binary resources directly; validating them here does not constrain redirects.
+  return (playlist ? [self proxyURL:resolved] : [self mappedURL:resolved]).absoluteString;
 }
 - (NSData *)rewritePlaylist:(NSData *)data base:(NSURL *)base {
   if (data.length > MTFixturePlaylistLimit) return nil;
   NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
   if (!text || ![text hasPrefix:@"#EXTM3U"]) return nil;
   NSRegularExpression *uri = [NSRegularExpression regularExpressionWithPattern:@"(?:^|[:,])URI=\\\"([^\\\"]+)\\\"" options:0 error:nil];
+  BOOL master = [text containsString:@"#EXT-X-STREAM-INF:"] || [text containsString:@"#EXT-X-MEDIA:"];
   NSMutableArray<NSString *> *result = [NSMutableArray array];
   for (NSString *raw in [text componentsSeparatedByString:@"\n"]) {
     NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!line.length) { [result addObject:raw]; continue; }
     if (![line hasPrefix:@"#"]) {
-      NSString *replacement = [self rewriteURI:line base:base];
+      NSString *replacement = [self rewriteURI:line base:base playlist:master];
       if (!replacement) return nil;
       [result addObject:replacement];
       continue;
@@ -108,7 +117,8 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
       NSArray<NSTextCheckingResult *> *matches = [uri matchesInString:line options:0 range:NSMakeRange(0, line.length)];
       if (matches.count != 1) return nil;
       NSRange valueRange = [matches.firstObject rangeAtIndex:1];
-      NSString *replacement = [self rewriteURI:[line substringWithRange:valueRange] base:base];
+      BOOL childPlaylist = master && ([line hasPrefix:@"#EXT-X-MEDIA:"] || [line hasPrefix:@"#EXT-X-I-FRAME-STREAM-INF:"]);
+      NSString *replacement = [self rewriteURI:[line substringWithRange:valueRange] base:base playlist:childPlaylist];
       if (!replacement) return nil;
       [result addObject:[line stringByReplacingCharactersInRange:valueRange withString:replacement]];
     } else {
@@ -208,7 +218,7 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
     if (self.trace.count < 20) [self.trace addObject:@{ @"playlist": @(playlist), @"size": @(data.length),
       @"requestedOffset": @(request.requestedOffset), @"currentOffset": @(request.currentOffset),
       @"requestedLength": @(request.requestedLength), @"all": @(request.requestsAllDataToEndOfResource), @"count": @(count) }];
-    [request respondWithData:data]; // Fixture diagnostic: compare upstream full-response behavior.
+    [request respondWithData:[data subdataWithRange:NSMakeRange((NSUInteger)offset, count)]];
   }
   [record.loading finishLoading];
 }
