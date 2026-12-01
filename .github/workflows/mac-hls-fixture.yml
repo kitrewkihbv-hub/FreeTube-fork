@@ -11,6 +11,7 @@ on:
       - src/native/webkit-hls-interceptor.h
       - src/main/nativeHlsNSolver.cjs
       - src/main/nativeHlsSolverSandbox.cjs
+      - src/main/nativeHlsTransportExperiment.cjs
       - src/main/nativeLoopbackHlsProxy.cjs
       - src/main/nativeWebHlsResolver.cjs
       - src/main/nativeWebHlsFixtureSession.cjs
@@ -20,6 +21,7 @@ on:
       - tests/native-web-hls-resolver.cjs
       - tests/native-webkit-extractor-contract.cjs
       - tests/native-hls-solver-sandbox.cjs
+      - tests/native-hls-transport-experiment.cjs
       - tests/native-loopback-hls-proxy.cjs
       - tests/native-mac-player/electron-loopback-hls-probe.cjs
       - tests/native-mac-player/electron-webkit-hls-probe.cjs
@@ -63,6 +65,7 @@ jobs:
           node tests/native-web-hls-resolver.cjs
           node tests/native-webkit-extractor-contract.cjs
           node tests/native-hls-solver-sandbox.cjs
+          node tests/native-hls-transport-experiment.cjs
           for bare in 0 1; do
             if HLS_FIXTURE_BARE="$bare" NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
               "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-loopback-hls-probe.cjs > "$RUNNER_TEMP/hls-probe/loopback.log" 2>&1; then
