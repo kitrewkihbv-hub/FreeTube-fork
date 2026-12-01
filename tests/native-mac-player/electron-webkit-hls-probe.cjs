@@ -75,7 +75,7 @@ app.whenReady().then(async () => {
   const base = `http://127.0.0.1:${server.address().port}`
   win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   await win.loadURL('data:text/html,<html><body>Offline WebKit to AVPlayer</body></html>')
-  let loads = 0, extractionGeneration = 0, resolverRequests = 0, mapping = null
+  let loads = 0, extractionGeneration = 0, resolverRequests = 0, resolverStatus = 'not-started', mapping = null
   sandboxSolver = createSandboxedHlsSolver({ BrowserWindow, session: electronSession, scripts: solverScripts })
   const session = createNativeSingleSourceSession({
     resolve: async (videoId, { signal }) => {
@@ -102,17 +102,19 @@ app.whenReady().then(async () => {
           throw Error('unexpected synthetic request')
         }
       })
+      resolverStatus = result.status
       if (result.status !== 'source-ready' || !result.mapping || signal.aborted || generation !== extractionGeneration) throw Error('synthetic HLS resolution unavailable')
       mapping = result.mapping
       return { manifestUrl: result.manifestUrl }
     },
     adapter: {
       attach: (handle, frame) => { const ok = native.attach(handle); native.setFrame(frame.x, frame.y, frame.width, frame.height); return ok },
-      load: url => { assert.equal(url, fakeManifest); assert.equal(mapping?.status, 'solved'); loads++; native.loadFixtureProxy(`${base}/fixture.m3u8`, mapping.unsolved, mapping.solved) },
+      load: url => { assert.equal(url, fakeManifest); assert.equal(mapping?.unsolved, 'abcdef'); assert.equal(mapping?.solved, 'fedcba'); loads++; native.loadFixtureProxy(`${base}/fixture.m3u8`, mapping.unsolved, mapping.solved) },
       destroy: () => native.destroy()
     }
   })
-  assert.deepEqual(await session.start(id, win.getNativeWindowHandle(), { x: 20, y: 20, width: 320, height: 180 }), { status: 'source-set' })
+  const started = await session.start(id, win.getNativeWindowHandle(), { x: 20, y: 20, width: 320, height: 180 })
+  assert.equal(started.status, 'source-set', `synthetic session start failed; resolver=${resolverStatus}; code=${started.code || 'none'}`)
   assert.equal(loads, 1); assert.equal(playerRequests, 1); assert.equal(resolverRequests, 2)
   await waitFor(() => native.snapshot().status === 1, 'player ready')
   await waitFor(() => native.snapshot().seconds > 1, 'player advancing')
