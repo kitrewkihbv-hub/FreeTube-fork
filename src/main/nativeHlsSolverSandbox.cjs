@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto')
 const { MAX_PLAYER } = require('./nativeHlsNSolver.cjs')
 const SAFE_N = /^[A-Za-z0-9_-]{1,256}$/
 const MAX_SOLVER_SOURCE = 1024 * 1024
+const CLEANUP_TIMEOUT_MS = 1000
 const html = '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-eval\'; connect-src \'none\'; img-src \'none\'; media-src \'none\'; frame-src \'none\'; form-action \'none\'; base-uri \'none\'">'
 const documentUrl = `data:text/html,${encodeURIComponent(html)}`
 
@@ -19,6 +20,17 @@ function validateInput(input) {
     typeof challenge === 'string' && SAFE_N.test(challenge)
 }
 function failure(code) { const error = new Error('Isolated HLS solver failed'); error.code = code; return error }
+async function cleanupSession(isolated) {
+  // Cleanup can itself stall in Electron. Bound the wait; the non-persistent
+  // partition and deny filter are never reused even if cleanup doesn't finish.
+  // This does not prove storage was erased or terminate a stuck operation.
+  let timer
+  const cleanup = Promise.allSettled([
+    Promise.resolve().then(() => isolated.clearStorageData()),
+    Promise.resolve().then(() => isolated.clearCache())
+  ])
+  try { await Promise.race([cleanup, new Promise(resolve => { timer = setTimeout(resolve, CLEANUP_TIMEOUT_MS) })]) } finally { clearTimeout(timer) }
+}
 
 function createSandboxedHlsSolver({ BrowserWindow, session, scripts, timeoutMs = 10000 }) {
   if (typeof BrowserWindow !== 'function' || typeof session?.fromPartition !== 'function' ||
@@ -84,8 +96,7 @@ function createSandboxedHlsSolver({ BrowserWindow, session, scripts, timeoutMs =
       if (isolated) {
         // Keep the deny filter in place for any late requests; the unique
         // non-persistent partition is never reused by another app view.
-        try { await isolated.clearStorageData() } catch { /* ephemeral session */ }
-        try { await isolated.clearCache() } catch { /* ephemeral session */ }
+        await cleanupSession(isolated)
       }
       busy = false
     }

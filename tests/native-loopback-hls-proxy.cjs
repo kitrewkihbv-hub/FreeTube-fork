@@ -54,6 +54,7 @@ async function main() {
   const range = await get(init, { Range: 'bytes=1-3' })
   assert.equal(range.status, 206); assert.equal(range.body, 'bcd'); assert.equal(range.headers['content-range'], 'bytes 1-3/6')
   assert.equal((await get(segment)).body, 'ghijkl')
+  assert.equal((await get(segment, { Cookie: 'secret=fake', Authorization: 'Bearer fake' })).body, 'ghijkl')
   assert.equal((await get(init, { Range: 'bytes=0-1,3-4' })).status, 416)
   assert.equal((await get(address, { Origin: 'https://evil.test' })).status, 404)
   assert.equal((await get(address, { Host: 'evil.test' })).status, 404)
@@ -70,6 +71,26 @@ async function main() {
   const redirectUrl = await badRedirect.start()
   assert.equal((await get(redirectUrl)).status, 502)
   badRedirect.stop()
+  // Exercise redirect:error with an actual local HTTP transport, not only a
+  // mocked Response. The only destinations are these synthetic servers.
+  let redirectedRequests = 0, initialRequests = 0, forwardedCredentials = 0
+  const sentinel = http.createServer((_req, res) => { redirectedRequests++; res.end('unexpected') })
+  await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
+  const upstream = http.createServer((req, res) => {
+    initialRequests++
+    if (req.headers.cookie || req.headers.authorization) forwardedCredentials++
+    res.writeHead(302, { Location: `http://127.0.0.1:${sentinel.address().port}/unexpected` }); res.end()
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  const realRedirect = createLoopbackHlsProxy({ rootUrl: root, fetch: (_url, options) =>
+    globalThis.fetch(`http://127.0.0.1:${upstream.address().port}/fixture`, options) })
+  try {
+    const redirectAddress = await realRedirect.start()
+    assert.equal((await get(redirectAddress, { Cookie: 'secret=fake', Authorization: 'Bearer fake' })).status, 502)
+    assert.equal(initialRequests, 1)
+    assert.equal(redirectedRequests, 0, 'redirect target was not contacted')
+    assert.equal(forwardedCredentials, 0, 'local caller credentials are not forwarded')
+  } finally { realRedirect.stop(); upstream.close(); sentinel.close() }
   // Repeated refreshes must not consume new route entries; allocation is
   // transactional if a later URI exceeds the cap or is rejected.
   let bigPlaylist = '#EXTM3U\n' + Array.from({ length: 4095 }, (_, i) => `segment-${i}.mp4`).join('\n') + '\n'

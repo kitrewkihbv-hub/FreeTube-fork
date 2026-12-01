@@ -55,6 +55,27 @@ async function test() {
   solver.dispose()
   await assert.rejects(pending, error => error.code === 'cancelled')
   await assert.rejects(solver.solve(input), error => error.code === 'invalid-input')
+  const stalledCleanup = environment()
+  const fromPartition = stalledCleanup.session.fromPartition
+  stalledCleanup.session.fromPartition = (...args) => {
+    const entry = fromPartition(...args)
+    entry.clearStorageData = () => new Promise(() => {})
+    return entry
+  }
+  const bounded = createSandboxedHlsSolver({ ...stalledCleanup, scripts, timeoutMs: 50 })
+  let deadline
+  try {
+    const result = await Promise.race([
+      bounded.solve(input),
+      new Promise((_, reject) => { deadline = setTimeout(() => reject(Error('cleanup did not finish in time')), 3000) })
+    ])
+    assert.equal(result.responses[0].data.abcdef, 'fedcba')
+    assert.equal(stalledCleanup.windows[0].destroyed, true)
+    assert.equal(stalledCleanup.sessions[0].cacheCleared, true)
+    let cancelled
+    stalledCleanup.sessions[0].filter({ url: 'https://secret.invalid/', resourceType: 'xhr' }, result => { cancelled = result.cancel })
+    assert.equal(cancelled, true, 'deny filter stays active when cleanup stalls')
+  } finally { clearTimeout(deadline); bounded.dispose() }
   console.log('Offline isolated solver lifecycle, deny-all filter, cancellation and error redaction passed')
 }
 test().catch(error => { console.error(error); process.exitCode = 1 })

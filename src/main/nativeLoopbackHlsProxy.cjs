@@ -203,6 +203,11 @@ function createLoopbackHlsProxy({ rootUrl, mapping = null, fetch: request }) {
     if (started || stopped) throw Error('HLS proxy unavailable')
     started = true
     server = http.createServer((req, res) => { serve(req, res).catch(() => { if (!res.destroyed) res.destroy() }) })
+    // Bound idle loopback clients separately from in-flight upstream work.
+    // A local process can still deny service; this is not an OS-level sandbox.
+    server.maxConnections = 32
+    server.maxHeadersCount = 32
+    server.keepAliveTimeout = 1000
     server.headersTimeout = 10000
     server.requestTimeout = 20000
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })

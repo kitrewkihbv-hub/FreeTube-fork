@@ -18,6 +18,7 @@ on:
       - tests/native-mac-player/native-ui-smoke-preload.cjs
       - tests/native-web-hls-fixture-session.cjs
       - tests/native-web-hls-resolver.cjs
+      - tests/native-hls-solver-sandbox.cjs
       - tests/native-loopback-hls-proxy.cjs
       - tests/native-mac-player/electron-loopback-hls-probe.cjs
       - tests/native-mac-player/electron-webkit-hls-probe.cjs
@@ -59,6 +60,7 @@ jobs:
           node tests/native-loopback-hls-proxy.cjs
           node tests/native-web-hls-fixture-session.cjs
           node tests/native-web-hls-resolver.cjs
+          node tests/native-hls-solver-sandbox.cjs
           if NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
             "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-loopback-hls-probe.cjs > "$RUNNER_TEMP/hls-probe/loopback.log" 2>&1; then
             cat "$RUNNER_TEMP/hls-probe/loopback.log"
