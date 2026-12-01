@@ -36,6 +36,7 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
 @property(nonatomic) NSInteger playlistCount;
 @property(nonatomic) NSInteger mediaCount;
 @property(nonatomic) NSInteger rewriteFailureCount;
+@property(nonatomic, strong) NSMutableArray<NSDictionary *> *trace;
 - (instancetype)initWithPort:(NSInteger)port unsolved:(NSString *)unsolved solved:(NSString *)solved;
 - (NSURL *)proxyURL:(NSURL *)url;
 - (void)stop;
@@ -45,7 +46,7 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
 - (instancetype)initWithPort:(NSInteger)port unsolved:(NSString *)unsolved solved:(NSString *)solved {
   if ((self = [super init])) {
     _port = port; _unsolved = [unsolved copy]; _solved = [solved copy];
-    _requests = [NSMutableDictionary dictionary];
+    _requests = [NSMutableDictionary dictionary]; _trace = [NSMutableArray array];
     NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     config.HTTPCookieStorage = nil;
     config.HTTPShouldSetCookies = NO;
@@ -204,6 +205,9 @@ static const NSUInteger MTFixturePlaylistLimit = 1024 * 1024;
     }
     NSUInteger available = data.length - (NSUInteger)offset;
     NSUInteger count = request.requestsAllDataToEndOfResource ? available : MIN(available, (NSUInteger)request.requestedLength);
+    if (self.trace.count < 20) [self.trace addObject:@{ @"playlist": @(playlist), @"size": @(data.length),
+      @"requestedOffset": @(request.requestedOffset), @"currentOffset": @(request.currentOffset),
+      @"requestedLength": @(request.requestedLength), @"all": @(request.requestsAllDataToEndOfResource), @"count": @(count) }];
     [request respondWithData:[data subdataWithRange:NSMakeRange((NSUInteger)offset, count)]];
   }
   [record.loading finishLoading];

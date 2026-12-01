@@ -173,6 +173,23 @@ static napi_value fixturePlayerErrors(napi_env env, napi_callback_info) {
   }
   return result;
 }
+static napi_value fixtureProxyTrace(napi_env env, napi_callback_info) {
+  if (!mainThread(env)) return nullptr;
+  if (!fixtureProxy) return fail(env, "Fixture proxy not active");
+  napi_value result; napi_create_array(env, &result);
+  uint32_t index = 0;
+  for (NSDictionary *entry in fixtureProxy.trace) {
+    napi_value item; napi_create_object(env, &item);
+    for (NSString *key in @[ @"playlist", @"size", @"requestedOffset", @"currentOffset", @"requestedLength", @"all", @"count" ]) {
+      napi_value value;
+      if ([key isEqualToString:@"playlist"] || [key isEqualToString:@"all"]) napi_get_boolean(env, [entry[key] boolValue], &value);
+      else napi_create_int64(env, [entry[key] longLongValue], &value);
+      napi_set_named_property(env, item, key.UTF8String, value);
+    }
+    napi_set_element(env, result, index++, item);
+  }
+  return result;
+}
 static napi_value fixtureProxyStats(napi_env env, napi_callback_info) {
   if (!mainThread(env)) return nullptr;
   if (!fixtureProxy) return fail(env, "Fixture proxy not active");
@@ -346,6 +363,7 @@ static napi_value init(napi_env env, napi_value exports) {
     { "loadFixtureProxy", nullptr, loadFixtureProxy, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "fixtureProxyStats", nullptr, fixtureProxyStats, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "fixturePlayerErrors", nullptr, fixturePlayerErrors, nullptr, nullptr, nullptr, napi_default, nullptr },
+    { "fixtureProxyTrace", nullptr, fixtureProxyTrace, nullptr, nullptr, nullptr, napi_default, nullptr },
 #endif
 #endif
     { "loadHls", nullptr, loadHls, nullptr, nullptr, nullptr, napi_default, nullptr },
