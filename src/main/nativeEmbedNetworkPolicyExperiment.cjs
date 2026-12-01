@@ -1,6 +1,6 @@
-// Unshipped, deliberately restrictive WKContentRuleList candidate for an
-// anonymous YouTube iframe. NOT wired into any app and NOT proven to contain
-// all WebKit channels, DNS, WebRTC or compromised allowed origins. The allowed
+// Deliberately restrictive WKContentRuleList candidate for the separately
+// marked anonymous embed test app. NOT proven to contain all WebKit channels,
+// DNS, WebRTC or compromised allowed origins. The allowed
 // host set is a conservative starting hypothesis, not a live compatibility or
 // security guarantee; legitimate YouTube features and ads may be blocked.
 const remoteFilters = Object.freeze([

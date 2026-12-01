@@ -1,6 +1,6 @@
-// Unshipped anonymous embedded-player experiment. This only constructs an
-// inert wrapper; it creates no window, performs no request and is not wired to
-// the app. The caller must enforce trusted IPC, WebKit navigation/network
+// Anonymous embedded-player experiment. This only constructs an inert wrapper;
+// it creates no window and performs no request. The separate test app's caller
+// must enforce trusted IPC, WebKit navigation/network
 // policy, lifecycle, explicit opt-in and disclosure of YouTube requests/ads.
 // No account, token, cookie, arbitrary URL, script or player origin is accepted.
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/

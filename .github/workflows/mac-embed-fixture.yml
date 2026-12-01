@@ -25,6 +25,10 @@ on:
       - tests/native-embed-wrapper-experiment.cjs
       - tests/native-youtube-embed-experiment.cjs
       - src/renderer/components/FtNativeMacEmbedPlayer/**
+      - src/renderer/views/Watch/**
+      - src/main/index.js
+      - src/preload/interface.js
+      - _scripts/build.mjs
       - _scripts/native-embed-fixture.config.cjs
       - tests/native-mac-player/native-ui-smoke-preload.cjs
       - tests/native-mac-player/native-embed-fixture-entry.js

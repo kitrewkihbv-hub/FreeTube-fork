@@ -1,0 +1,65 @@
+# Offline packaging check only. This job does not publish a build or contact YouTube.
+name: Mac Embed Package Smoke
+on:
+  workflow_dispatch:
+  push:
+    branches: [arena/64591193-freetube-with-account]
+    paths:
+      - .github/workflows/mac-embed-package-smoke.yml
+      - _scripts/build.mjs
+      - _scripts/build-native-mac-embed.cjs
+      - _scripts/native-embed-experiment-marker.txt
+      - src/native/mactube-embed-experiment.mm
+      - src/main/nativeEmbed*Experiment.cjs
+      - src/renderer/components/FtNativeMacEmbedPlayer/**
+      - src/renderer/views/Watch/**
+      - src/main/index.js
+      - src/preload/interface.js
+permissions: {}
+jobs:
+  package-smoke:
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11
+          cache: false
+      - name: Install, lint, test, and compile application
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          for test in tests/*.cjs; do node "$test"; done
+          pnpm run pack
+      - name: Package both marked embed test applications
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            if [ "$arch" = x64 ]; then args=''; expected=x86_64; else args=arm64; expected=arm64; fi
+            MACTUBE_EMBED_TEST_BUILD=1 MACTUBE_NATIVE_PACKAGE_SMOKE=1 node _scripts/build.mjs $args
+            archive="build/MacTube-Embed-Test-0.26.0-$arch.zip"
+            test -f "$archive"
+            dir="$RUNNER_TEMP/embed-package/$arch"
+            mkdir -p "$dir"
+            ditto -x -k "$archive" "$dir"
+            app="$dir/MacTube Embed Test.app"
+            test -f "$app/Contents/Resources/app.asar"
+            test -f "$app/Contents/Resources/mac-native/embed-enabled.txt"
+            test ! -e "$app/Contents/Resources/mac-native/experiment-enabled.txt"
+            test ! -e "$app/Contents/Resources/mac-native/player.node"
+            addon="$app/Contents/Resources/mac-native/embed.node"
+            test -f "$addon"
+            test "$(lipo -archs "$addon")" = "$expected"
+            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+            test "$(lipo -archs "$app/Contents/MacOS/$executable")" = "$expected"
+            codesign --verify --strict "$addon"
+            codesign --verify --deep --strict "$app"
+          done
