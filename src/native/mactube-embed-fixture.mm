@@ -8,6 +8,7 @@
 #import <WebKit/WebKit.h>
 #include <node_api.h>
 #include <cmath>
+#include <string>
 
 @interface MTEmbedFixture : NSObject <WKNavigationDelegate, WKScriptMessageHandler>
 @property(nonatomic, strong) WKWebView *webView;
@@ -18,9 +19,10 @@
 @property(nonatomic, copy) NSString *status;
 @property(nonatomic) NSInteger port;
 @property(nonatomic) NSInteger embedPort;
+@property(nonatomic, copy) NSString *wrapperPath;
 @property(nonatomic) NSUInteger generation;
 - (BOOL)attach:(NSView *)parent;
-- (void)start:(NSInteger)port embedPort:(NSInteger)embedPort;
+- (void)start:(NSInteger)port embedPort:(NSInteger)embedPort path:(NSString *)path;
 - (BOOL)frameX:(double)x y:(double)y width:(double)width height:(double)height;
 - (void)destroy;
 @end
@@ -41,7 +43,7 @@
   if (store && identifier) [store removeContentRuleListForIdentifier:identifier completionHandler:^(__unused NSError *error) {
     [[NSFileManager defaultManager] removeItemAtURL:dir error:nil];
   }];
-  self.port = 0; self.embedPort = 0;
+  self.port = 0; self.embedPort = 0; self.wrapperPath = nil;
   self.status = @"idle";
 }
 - (BOOL)attach:(NSView *)parent {
@@ -70,10 +72,10 @@
   if (!self.webView.hidden) self.webView.frame = target;
   return !self.webView.hidden;
 }
-- (void)start:(NSInteger)port embedPort:(NSInteger)embedPort {
+- (void)start:(NSInteger)port embedPort:(NSInteger)embedPort path:(NSString *)path {
   if (![self.status isEqualToString:@"attached"]) return;
   self.status = @"preparing";
-  self.port = port; self.embedPort = embedPort;
+  self.port = port; self.embedPort = embedPort; self.wrapperPath = path;
   NSUInteger generation = self.generation;
   NSString *identifier = [NSString stringWithFormat:@"mactube-embed-fixture-%@", NSUUID.UUID.UUIDString];
   NSURL *directory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:identifier] isDirectory:YES];
@@ -104,7 +106,7 @@
       self.ruleStore = store; self.ruleDir = directory; self.ruleID = identifier;
       [self.webView.configuration.userContentController addContentRuleList:list];
       self.status = @"loading";
-      NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%ld/watch", (long)port]];
+      NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%ld%@", (long)port, path]];
       [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
     });
   }];
@@ -114,7 +116,7 @@
   NSInteger expectedPort = action.targetFrame.isMainFrame ? self.port : self.embedPort;
   BOOL origin = webView == self.webView && action.targetFrame && url && [url.scheme isEqualToString:@"http"] &&
     [url.host isEqualToString:@"127.0.0.1"] && url.port.integerValue == expectedPort && !url.user && !url.password && !url.query && !url.fragment;
-  BOOL path = action.targetFrame.isMainFrame ? [url.path isEqualToString:@"/watch"] : [url.path isEqualToString:@"/embed"];
+  BOOL path = action.targetFrame.isMainFrame ? [url.path isEqualToString:self.wrapperPath] : [url.path isEqualToString:@"/embed"];
   decisionHandler(origin && path ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -156,13 +158,24 @@ static napi_value setFrame(napi_env env, napi_callback_info info) {
 }
 static napi_value start(napi_env env, napi_callback_info info) {
   if (!thread(env)) return nullptr;
-  size_t argc = 2; napi_value args[2]; napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  size_t argc = 3; napi_value args[3]; napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
   double port, embedPort;
-  if (argc != 2 || napi_get_value_double(env, args[0], &port) != napi_ok || napi_get_value_double(env, args[1], &embedPort) != napi_ok ||
+  if ((argc != 2 && argc != 3) || napi_get_value_double(env, args[0], &port) != napi_ok || napi_get_value_double(env, args[1], &embedPort) != napi_ok ||
       !std::isfinite(port) || std::floor(port) != port || port < 1 || port > 65535 ||
       !std::isfinite(embedPort) || std::floor(embedPort) != embedPort || embedPort < 1 || embedPort > 65535 || port == embedPort ||
       ![fixture.status isEqualToString:@"attached"]) return error(env, "Invalid fixture port or state");
-  [fixture start:(NSInteger)port embedPort:(NSInteger)embedPort]; return done(env);
+  NSString *path = @"/watch";
+  if (argc == 3) {
+    size_t length = 0;
+    if (napi_get_value_string_utf8(env, args[2], nullptr, 0, &length) != napi_ok || length != 47) return error(env, "Invalid fixture path");
+    std::string value(length + 1, '\0');
+    if (napi_get_value_string_utf8(env, args[2], value.data(), value.size(), &length) != napi_ok) return error(env, "Invalid fixture path");
+    value.resize(length);
+    if (value.find('\0') != std::string::npos) return error(env, "Invalid fixture path");
+    path = [NSString stringWithUTF8String:value.c_str()];
+    if (!path || [path rangeOfString:@"^/v1/[a-f0-9]{32}/index\\.html$" options:NSRegularExpressionSearch].location == NSNotFound) return error(env, "Invalid fixture path");
+  }
+  [fixture start:(NSInteger)port embedPort:(NSInteger)embedPort path:path]; return done(env);
 }
 static napi_value snapshot(napi_env env, napi_callback_info info) {
   if (!thread(env)) return nullptr;

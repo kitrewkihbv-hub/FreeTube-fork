@@ -7,11 +7,13 @@ const path = require('node:path')
 const { app, BrowserWindow, ipcMain } = require('electron')
 const { createNativePlaybackBroker } = require('../../src/main/nativePlaybackBroker.cjs')
 const { createNativeEmbedBroker } = require('../../src/main/nativeEmbedBrokerExperiment.cjs')
+const { createNativeEmbedSession } = require('../../src/main/nativeEmbedSessionExperiment.cjs')
 const { createAnonymousEmbedDocument } = require('../../src/main/nativeYoutubeEmbedExperiment.cjs')
 const native = require(path.resolve(process.env.NATIVE_EMBED_PROBE))
 const bytes = fs.readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
 let fixture, embedServer, sentinel, win, forbidden = 0, watches = 0, embeds = 0, media = 0, redirects = 0
 let wrapperMode = 'spoof-test', cspHits = 0
+const fixturePath = `/v1/${'c'.repeat(32)}/index.html`
 const watchCookies = [], embedCookies = []
 const watchdog = setTimeout(() => { console.error('Embedded fixture timed out'); app.exit(1) }, 45000)
 app.on('window-all-closed', () => {})
@@ -26,7 +28,7 @@ app.whenReady().then(async () => {
   const serve = (req, res) => {
     const isWrapper = req.socket.localPort === fixture.address().port
     if (isWrapper && req.url === '/wrapper-csp-hit') { cspHits++; res.end(); return }
-    if (isWrapper && req.url === '/watch') {
+    if (isWrapper && (req.url === '/watch' || req.url === fixturePath)) {
       watches++; watchCookies.push(!!req.headers.cookie?.includes('fixture_embed=synthetic'))
       res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store', 'Set-Cookie': 'fixture_embed=synthetic; Path=/; HttpOnly; SameSite=Lax' })
       if (wrapperMode === 'document') {
@@ -78,6 +80,7 @@ app.whenReady().then(async () => {
   native.attach(win.getNativeWindowHandle())
   assert.throws(() => native.start(0, embedServer.address().port), /Invalid/)
   assert.throws(() => native.start(fixture.address().port, fixture.address().port), /Invalid/)
+  assert.throws(() => native.start(fixture.address().port, embedServer.address().port, '/evil'), /Invalid/)
   assert.throws(() => native.setFrame(0, 0, -1, 100), /Invalid/)
   assert.equal(native.setFrame(20, 20, 320, 180), true)
   assert.equal(native.setFrame(-1, 20, 320, 180), false)
@@ -109,14 +112,13 @@ app.whenReady().then(async () => {
   // Test-only session and guarded existing broker: renderer can supply a
   // video ID and geometry, never the fixture ports, URL or native handle.
   // This proves IPC plumbing only, not a production embed integration.
-  let brokerStarts = 0, delayStart = false, releaseStart
+  let brokerStarts = 0, delayStart = false, releaseStart, embedWrapperStops = 0
   const brokerVideoIds = []
   const session = {
     async start(videoId, handle, frame) {
       assert(['abcdefghijk', 'lmnopqrstuv'].includes(videoId)); brokerStarts++; brokerVideoIds.push(videoId)
       native.attach(handle); native.setFrame(frame.x, frame.y, frame.width, frame.height)
       native.start(fixture.address().port, embedServer.address().port)
-      if (delayStart) await new Promise(resolve => { releaseStart = resolve })
       return { status: 'source-set' } // Set, not a playback-ready claim.
     },
     stop() { native.destroy() }
@@ -126,7 +128,28 @@ app.whenReady().then(async () => {
   ipcMain.handle('native-test-start', (event, videoId, frame) => broker.start(event, videoId, frame))
   ipcMain.handle('native-test-stop', event => broker.stop(event))
   ipcMain.handle('native-test-control', (event, command, value) => broker.control(event, command, value))
-  const embedBroker = createNativeEmbedBroker({ session, adapter: native,
+  // Real experimental coordinator with a fixture-only wrapper factory and
+  // adapter; URLs remain main-process-only, and no YouTube request is made.
+  const embedSession = createNativeEmbedSession({
+    adapter: {
+      attach(handle) { native.attach(handle); return true },
+      setFrame: (...args) => native.setFrame(...args),
+      loadWrapper(value) {
+        const local = new URL(value)
+        assert.equal(local.hostname, '127.0.0.1'); assert.equal(Number(local.port), fixture.address().port)
+        native.start(Number(local.port), embedServer.address().port, local.pathname)
+      },
+      destroy: () => native.destroy()
+    },
+    makeWrapper(videoId) {
+      assert(['abcdefghijk', 'lmnopqrstuv'].includes(videoId)); brokerStarts++; brokerVideoIds.push(videoId)
+      return { async start() {
+        if (delayStart) await new Promise(resolve => { releaseStart = resolve })
+        return `http://127.0.0.1:${fixture.address().port}${fixturePath}`
+      }, stop() { embedWrapperStops++ } }
+    }
+  })
+  const embedBroker = createNativeEmbedBroker({ session: embedSession, adapter: native,
     isAppUrl: url => url.startsWith('data:text/html,'), windowForSender: sender => BrowserWindow.fromWebContents(sender) })
   const embedLeases = []
   ipcMain.handle('native-test-embed-start', (event, id, frame, lease) => { embedLeases.push(lease); return embedBroker.start(event, id, frame, lease) })
@@ -165,8 +188,9 @@ app.whenReady().then(async () => {
   delayStart = true
   await call('window.nativeEmbedSmoke.mount()')
   await waitFor(() => brokerStarts === 4 && typeof releaseStart === 'function', 'pending Vue start')
+  const priorStops = embedWrapperStops
   await call('window.nativeEmbedSmoke.unmount()')
-  await waitFor(() => native.snapshot() === 'idle', 'pending Vue start stopped')
+  await waitFor(() => embedWrapperStops > priorStops && native.snapshot() === 'idle', 'pending Vue start stopped')
   releaseStart()
   await new Promise(resolve => setTimeout(resolve, 500))
   assert.equal(native.snapshot(), 'idle', 'late start cannot revive a destroyed surface')
