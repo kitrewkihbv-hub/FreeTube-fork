@@ -118,7 +118,7 @@ app.whenReady().then(async () => {
       const result = await resolveWebKitHls(videoId, {
         signal, solve: sandboxSolver.solve,
         extract: async (_videoId, options) => {
-          webkit.start(videoId, `${base}/watch?v=${videoId}`)
+          webkit.start(videoId, `${base}/watch?v=${videoId}`, true)
           try {
             await waitFor(() => options.signal.aborted || webkit.snapshot().status !== 'waiting', 'extract')
             if (options.signal.aborted) throw Error('cancelled')
@@ -179,7 +179,7 @@ app.whenReady().then(async () => {
   loopbackSession = createWebHlsFixtureSession({
     extract: async (videoId, options) => {
       const generation = ++extractionGeneration
-      webkit.start(videoId, `${base}/watch?v=${videoId}`)
+      webkit.start(videoId, `${base}/watch?v=${videoId}`, true)
       try {
         await waitFor(() => options.signal.aborted || webkit.snapshot().status !== 'waiting', 'loopback extract')
         if (options.signal.aborted) throw Error('cancelled')
