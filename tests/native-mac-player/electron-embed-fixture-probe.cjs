@@ -20,7 +20,7 @@ const watchdog = setTimeout(() => { console.error('Embedded fixture timed out');
 app.on('window-all-closed', () => {})
 async function waitFor(predicate, label) {
   const end = Date.now() + 12000
-  while (Date.now() < end) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 50)) }
+  while (Date.now() < end) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 50)) }
   throw Error(`${label} timed out: ${native.snapshot()}`)
 }
 app.whenReady().then(async () => {
@@ -119,7 +119,7 @@ app.whenReady().then(async () => {
   // Test-only session and guarded existing broker: renderer can supply a
   // video ID and geometry, never the fixture ports, URL or native handle.
   // This proves IPC plumbing only, not a production embed integration.
-  let brokerStarts = 0, delayStart = false, releaseStart, embedWrapperStops = 0
+  let brokerStarts = 0, delayStart = false, failWrapper = false, releaseStart, embedWrapperStops = 0
   const brokerVideoIds = []
   const session = {
     async start(videoId, handle, frame) {
@@ -149,6 +149,7 @@ app.whenReady().then(async () => {
       destroy: () => native.destroy()
     },
     makeWrapper(videoId) {
+      if (failWrapper) throw Error('https://secret.invalid/token')
       assert(['abcdefghijk', 'lmnopqrstuv'].includes(videoId)); brokerStarts++; brokerVideoIds.push(videoId)
       return { async start() {
         if (delayStart) await new Promise(resolve => { releaseStart = resolve })
@@ -205,6 +206,12 @@ app.whenReady().then(async () => {
   await new Promise(resolve => setTimeout(resolve, 500))
   assert.equal(native.snapshot(), 'idle', 'late start cannot revive a destroyed surface')
   assert.deepEqual(await call('window.nativeEmbedSmoke.events'), ['source-set', 'source-set'], 'late start emits no success or error after unmount')
+  delayStart = false; failWrapper = true
+  await call('window.nativeEmbedSmoke.mount()')
+  await waitFor(async () => (await call('window.nativeEmbedSmoke.events')).length === 3, 'safe wrapper failure diagnostic')
+  assert.deepEqual(await call('window.nativeEmbedSmoke.events'), ['source-set', 'source-set', 'error:embed-wrapper-create'])
+  await call('window.nativeEmbedSmoke.unmount()')
+  assert.equal(native.snapshot(), 'idle')
   assert.equal(forbidden, 0)
   assert.equal(cspHits, 0, 'wrapper CSP blocks inline scripts and images even on an allowed fixture origin')
   fixture.close(); embedServer.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)

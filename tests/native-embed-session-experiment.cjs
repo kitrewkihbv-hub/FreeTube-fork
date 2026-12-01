@@ -21,7 +21,7 @@ async function run() {
   assert.equal(loaded, address); assert.equal(startCount, 1); assert.equal(attachCount, 1)
   session.stop(); session.stop(); assert.equal(destroyCount, 1); assert.equal(stopCount, 1)
   const invalid = createNativeEmbedSession({ adapter, makeWrapper: () => ({ start: async () => 'https://evil.invalid/x', stop() { stopCount++ } }) })
-  assert.deepEqual(await invalid.start(id, handle, frame), { status: 'unavailable' })
+  assert.deepEqual(await invalid.start(id, handle, frame), { status: 'unavailable', reason: 'embed-wrapper-invalid' })
   assert.equal(attachCount, 1, 'invalid address never reaches native adapter')
   let resolveLate, lateStops = 0
   const late = createNativeEmbedSession({ adapter, makeWrapper: () => ({ start: () => new Promise(resolve => { resolveLate = resolve }), stop() { lateStops++ } }) })
@@ -44,11 +44,21 @@ async function run() {
   assert.equal(loaded, newerAddress, 'late old result cannot overwrite replacement')
   assert(staleStops >= 2); replacement.stop()
   const hangs = createNativeEmbedSession({ adapter, timeoutMs: 10, makeWrapper: () => ({ start: () => new Promise(() => {}), stop() { stopCount++ } }) })
-  assert.deepEqual(await hangs.start(id, handle, frame), { status: 'unavailable' })
+  assert.deepEqual(await hangs.start(id, handle, frame), { status: 'unavailable', reason: 'embed-wrapper-timeout' })
   const beforeFailure = destroyCount
   const fails = createNativeEmbedSession({ adapter: { ...adapter, attach() { throw Error('https://secret.invalid') } }, makeWrapper: fake })
-  assert.deepEqual(await fails.start(id, handle, frame), { status: 'unavailable' })
+  assert.deepEqual(await fails.start(id, handle, frame), { status: 'unavailable', reason: 'embed-attach' })
   assert.equal(destroyCount, beforeFailure + 1, 'partially attached native surface is destroyed')
+  for (const [stage, reason] of [['setFrame', 'embed-geometry'], ['loadWrapper', 'embed-source']]) {
+    const failing = createNativeEmbedSession({ adapter: { ...adapter, [stage]() { throw Error('https://secret.invalid/token') } }, makeWrapper: fake })
+    const result = await failing.start(id, handle, frame)
+    assert.deepEqual(result, { status: 'unavailable', reason })
+    assert(!JSON.stringify(result).includes('secret'))
+  }
+  const makeFailure = createNativeEmbedSession({ adapter, makeWrapper() { throw Error('secret') } })
+  assert.deepEqual(await makeFailure.start(id, handle, frame), { status: 'unavailable', reason: 'embed-wrapper-create' })
+  const openFailure = createNativeEmbedSession({ adapter, makeWrapper: () => ({ async start() { throw Error('secret') }, stop() {} }) })
+  assert.deepEqual(await openFailure.start(id, handle, frame), { status: 'unavailable', reason: 'embed-wrapper-open' })
   // Default local wrapper serves exactly one generated embed document; this
   // adapter records its capability without opening a WebView or contacting it.
   const real = createNativeEmbedSession({ adapter })

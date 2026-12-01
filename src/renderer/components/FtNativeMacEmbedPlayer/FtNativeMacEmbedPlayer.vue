@@ -67,12 +67,16 @@ async function poll(current) {
   try {
     const result = await window.ftElectron.getNativeEmbedSnapshot(lease)
     if (!active || current !== generation) return
-    if (result.status !== 'ok' || result.phase === 'failed' || (result.phase !== 'loaded' && Date.now() - startedAt > 20000)) {
+    let code = null
+    if (result.status !== 'ok') code = 'embed-snapshot'
+    else if (result.phase === 'failed') code = 'embed-webkit-failed'
+    else if (result.phase !== 'loaded' && Date.now() - startedAt > 20000) code = 'embed-load-timeout'
+    if (code) {
       await reset()
-      if (active && current === generation) emit('error')
+      if (active && current === generation) emit('error', code)
     }
   } catch {
-    if (active && current === generation) { await reset(); if (active && current === generation) emit('error') }
+    if (active && current === generation) { await reset(); if (active && current === generation) emit('error', 'embed-snapshot') }
   } finally { polling = false }
 }
 async function start() {
@@ -86,7 +90,14 @@ async function start() {
     startRequested = true
     const result = await window.ftElectron.startNativeEmbed(props.videoId, getFrame(), lease)
     if (!active || current !== generation) return
-    if (result.status !== 'source-set') { await reset(); if (active && current === generation) emit('error'); return }
+    if (result.status !== 'source-set') {
+      const reasons = ['embed-wrapper-create', 'embed-wrapper-open', 'embed-wrapper-timeout', 'embed-wrapper-invalid', 'embed-attach', 'embed-geometry', 'embed-source']
+      const statusCodes = { 'invalid-input': 'embed-start-invalid', denied: 'embed-start-denied', busy: 'embed-start-busy', cancelled: 'embed-start-cancelled' }
+      const code = reasons.includes(result.reason) ? result.reason : Object.hasOwn(statusCodes, result.status) ? statusCodes[result.status] : 'embed-start'
+      await reset()
+      if (active && current === generation) emit('error', code)
+      return
+    }
     ready = true
     observer = new ResizeObserver(queueFrame)
     observer.observe(surface.value)
@@ -98,7 +109,7 @@ async function start() {
     timer = setInterval(() => poll(current), 500)
     emit('source-set')
   } catch {
-    if (active && current === generation) { await reset(); if (active && current === generation) emit('error') }
+    if (active && current === generation) { await reset(); if (active && current === generation) emit('error', 'embed-component') }
   }
 }
 onMounted(async () => {

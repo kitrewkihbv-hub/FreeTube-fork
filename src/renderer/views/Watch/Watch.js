@@ -584,10 +584,10 @@ export default defineComponent({
       let nativeMode = 'off'
       if (process.env.IS_ELECTRON) {
         try { nativeMode = await window.ftElectron.getNativePlayerMode() } catch { nativeMode = 'unavailable' }
-        if (!['off', 'available', 'embed', 'unavailable'].includes(nativeMode)) nativeMode = 'unavailable'
+        if (!['off', 'available', 'embed', 'unavailable', 'embed-addon-missing', 'embed-addon-load', 'embed-runtime'].includes(nativeMode)) nativeMode = 'unavailable'
       }
       if (generation !== this.watchLoadGeneration || requestedVideoId !== this.videoId || this.$route.params.id !== requestedVideoId) return
-      if (nativeMode === 'available' || nativeMode === 'embed' || nativeMode === 'unavailable') {
+      if (nativeMode !== 'off') {
         // Opt-in means exactly one source, no automatic fallback to the
         // existing source checker or a different backend.
         this.nativePlaybackExperimental = nativeMode === 'available' || nativeMode === 'embed'
@@ -595,7 +595,10 @@ export default defineComponent({
         this.thumbnail = `https://i.ytimg.com/vi/${requestedVideoId}/hqdefault.jpg`
         this.playabilityStatus = 'OK'
         this.isLoading = false
-        if (nativeMode === 'unavailable') this.errorMessage = this.t('Video.Native experiment unavailable')
+        if (!this.nativePlaybackExperimental) {
+          const suffix = nativeMode.startsWith('embed-') ? ` (${nativeMode})` : ''
+          this.errorMessage = this.t('Video.Native experiment unavailable') + suffix
+        }
         this.updateTitle()
         return
       }
@@ -625,7 +628,10 @@ export default defineComponent({
       const safeCodes = [
         'attach-failed', 'resolver-failed', 'request-failed', 'timeout', 'invalid-response',
         'response-too-large', 'playability-not-ok', 'video-mismatch', 'hls-missing',
-        'hls-untrusted', 'load-failed', 'snapshot-failed', 'item-failed', 'ready-timeout'
+        'hls-untrusted', 'load-failed', 'snapshot-failed', 'item-failed', 'ready-timeout',
+        'embed-component', 'embed-start', 'embed-start-invalid', 'embed-start-denied', 'embed-start-busy', 'embed-start-cancelled',
+        'embed-wrapper-create', 'embed-wrapper-open', 'embed-wrapper-timeout', 'embed-wrapper-invalid',
+        'embed-attach', 'embed-geometry', 'embed-source', 'embed-snapshot', 'embed-webkit-failed', 'embed-load-timeout'
       ]
       const suffix = safeCodes.includes(code) ? ` (${code})` : ''
       this.errorMessage = this.t('Video.Native experiment unavailable') + suffix

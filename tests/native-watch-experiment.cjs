@@ -25,13 +25,14 @@ async function exercise(mode, backend = 'local') {
   return { ctx, calls }
 }
 async function run() {
-  for (const mode of ['available', 'unavailable', 'reject', 'unexpected']) {
+  for (const mode of ['available', 'embed', 'unavailable', 'embed-addon-missing', 'embed-addon-load', 'embed-runtime', 'reject', 'unexpected']) {
     const { ctx, calls } = await exercise(mode)
     assert.ok(!calls.includes('local') && !calls.includes('invidious'), 'experiment never starts old source cycling')
     assert.equal(ctx.isLoading, false)
     assert.equal(ctx.nativePlaybackExperimental, mode === 'available' || mode === 'embed')
     assert.equal(ctx.nativeEmbedExperimental, mode === 'embed')
-    assert.equal(ctx.errorMessage, mode === 'available' || mode === 'embed' ? null : 'Video.Native experiment unavailable')
+    const suffix = ['embed-addon-missing', 'embed-addon-load', 'embed-runtime'].includes(mode) ? ` (${mode})` : ''
+    assert.equal(ctx.errorMessage, mode === 'available' || mode === 'embed' ? null : 'Video.Native experiment unavailable' + suffix)
   }
   assert.ok((await exercise('off')).calls.includes('local'))
   assert.ok((await exercise('off', 'invidious')).calls.includes('invidious'))
@@ -42,6 +43,8 @@ async function run() {
   const errorContext = { nativePlaybackExperimental: true, t: key => key }
   onError.call(errorContext, 'hls-missing')
   assert.equal(errorContext.errorMessage, 'Video.Native experiment unavailable (hls-missing)')
+  onError.call(errorContext, 'embed-attach')
+  assert.equal(errorContext.errorMessage, 'Video.Native experiment unavailable (embed-attach)')
   onError.call(errorContext, 'https://secret.invalid')
   assert.equal(errorContext.errorMessage, 'Video.Native experiment unavailable', 'unknown codes cannot leak into UI')
   assert.match(template, /nativePlaybackExperimental && !isLoading && !errorMessage/)

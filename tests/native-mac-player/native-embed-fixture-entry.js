@@ -10,7 +10,7 @@ function mount() {
     render: () => h('div', { style: 'width:320px' }, [h(Player, {
       videoId: videoId.value,
       onSourceSet: () => events.push('source-set'),
-      onError: () => events.push('error')
+      onError: code => events.push(`error:${code}`)
     })])
   })
   app.mount('#app')

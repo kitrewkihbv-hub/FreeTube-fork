@@ -30,13 +30,14 @@ function createNativeEmbedSession({ adapter, makeWrapper = createEmbedWrapper, t
     if (typeof videoId !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(videoId) || !Buffer.isBuffer(handle) || handle.length !== 8 || !validFrame(frame)) return { status: 'invalid-input' }
     stop()
     let wrapper
-    try { wrapper = makeWrapper(videoId) } catch { return { status: 'unavailable' } }
-    if (!wrapper || typeof wrapper.start !== 'function' || typeof wrapper.stop !== 'function') { safeStop(wrapper); return { status: 'unavailable' } }
+    try { wrapper = makeWrapper(videoId) } catch { return { status: 'unavailable', reason: 'embed-wrapper-create' } }
+    if (!wrapper || typeof wrapper.start !== 'function' || typeof wrapper.stop !== 'function') { safeStop(wrapper); return { status: 'unavailable', reason: 'embed-wrapper-create' } }
     let cancel
     const interrupted = new Promise((_, reject) => { cancel = () => reject(Error('cancelled')) })
     const current = { wrapper, cancel, attached: false }
     active = current
-    const timer = setTimeout(cancel, timeoutMs)
+    let reason = 'embed-wrapper-open'
+    const timer = setTimeout(() => { reason = 'embed-wrapper-timeout'; cancel() }, timeoutMs)
     try {
       // A buggy asynchronous factory may complete after cancellation; stop it
       // again rather than allowing a stale listener to survive or attach.
@@ -49,16 +50,20 @@ function createNativeEmbedSession({ adapter, makeWrapper = createEmbedWrapper, t
       })
       const address = await Promise.race([opening, interrupted])
       if (active !== current) return { status: 'cancelled' }
+      reason = 'embed-wrapper-invalid'
       if (!validWrapper(address)) throw Error('invalid wrapper')
       current.attached = true
+      reason = 'embed-attach'
       if (adapter.attach(handle) !== true) throw Error('attach failed')
+      reason = 'embed-geometry'
       adapter.setFrame(frame.x, frame.y, frame.width, frame.height)
+      reason = 'embed-source'
       adapter.loadWrapper(address) // Synchronous source assignment, not playback readiness.
       return { status: 'source-set' }
     } catch {
       if (active !== current) return { status: 'cancelled' }
       stop()
-      return { status: 'unavailable' }
+      return { status: 'unavailable', reason }
     } finally { clearTimeout(timer) }
   }
   return { start, stop }

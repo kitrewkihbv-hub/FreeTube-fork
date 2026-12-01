@@ -1454,6 +1454,7 @@ function runApp() {
   let nativePlaybackInitializationFailed = false
   let nativeEmbedBroker = null
   let nativeEmbedInitializationFailed = false
+  let nativeEmbedFailure = 'embed-addon-missing'
   function isNativePlayerCaller(event) {
     try {
       const sender = event.sender
@@ -1493,8 +1494,10 @@ function runApp() {
     try {
       const addonPath = path.join(process.resourcesPath, 'mac-native', 'embed.node')
       if (!existsSync(addonPath)) return null
+      nativeEmbedFailure = 'embed-addon-load'
       // eslint-disable-next-line no-undef
       const native = __non_webpack_require__(addonPath)
+      nativeEmbedFailure = 'embed-runtime'
       nativeEmbedBroker = createNativeEmbedRuntime({
         native,
         isAppUrl: isFreeTubeUrl,
@@ -1508,7 +1511,7 @@ function runApp() {
   }
   ipcMain.handle(IpcChannels.NATIVE_PLAYER_AVAILABLE, event => {
     if (!isNativePlayerCaller(event)) return 'off'
-    if (isNativeEmbedExperimentEnabled()) return getNativeEmbedBroker() ? 'embed' : 'unavailable'
+    if (isNativeEmbedExperimentEnabled()) return getNativeEmbedBroker() ? 'embed' : nativeEmbedFailure
     if (!isNativeExperimentEnabled()) return 'off'
     return getNativePlaybackBroker() ? 'available' : 'unavailable'
   })

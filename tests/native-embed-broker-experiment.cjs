@@ -57,6 +57,11 @@ async function test() {
   assert.deepEqual(broker.stop(first.event, b), { status: 'denied' })
   assert.equal(first.win.listenerCount('close'), 0)
   assert.equal(startCount, 5)
+  for (const [input, expected] of [['embed-attach', 'embed-attach'], ['https://secret.invalid/token', 'embed-start']]) {
+    const diagnostic = createNativeEmbedBroker({ session: { start: async () => ({ status: 'unavailable', reason: input }), stop() {} },
+      adapter, isAppUrl: url => url === 'app://trusted/', windowForSender: sender => windows.get(sender) })
+    assert.deepEqual(await diagnostic.start(first.event, 'abcdefghijk', frame, a), { status: 'unavailable', reason: expected })
+  }
   console.log('Offline embed broker caller, lease, cancellation and teardown passed')
 }
 test().catch(error => { console.error(error); process.exitCode = 1 })

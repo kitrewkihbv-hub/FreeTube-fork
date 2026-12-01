@@ -5,6 +5,7 @@
 const { validFrame } = require('./nativeSingleSourceSession.cjs')
 const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/
 const LEASE = /^[a-f0-9]{32}$/
+const SAFE_REASONS = new Set(['embed-wrapper-create', 'embed-wrapper-open', 'embed-wrapper-timeout', 'embed-wrapper-invalid', 'embed-attach', 'embed-geometry', 'embed-source'])
 
 function createNativeEmbedBroker({ session, adapter, isAppUrl, windowForSender }) {
   if (!session || typeof session.start !== 'function' || typeof session.stop !== 'function' ||
@@ -45,7 +46,11 @@ function createNativeEmbedBroker({ session, adapter, isAppUrl, windowForSender }
     try {
       const result = await session.start(videoId, win.getNativeWindowHandle(), frame)
       if (owner !== current) return { status: 'cancelled' }
-      if (result?.status !== 'source-set') { release(current); return { status: 'unavailable' } }
+      if (result?.status !== 'source-set') {
+        release(current)
+        const reason = SAFE_REASONS.has(result?.reason) ? result.reason : 'embed-start'
+        return { status: 'unavailable', reason }
+      }
       current.sourceSet = true
       return { status: 'source-set' } // Not a readiness or playback claim.
     } catch {
