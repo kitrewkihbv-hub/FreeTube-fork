@@ -1,0 +1,146 @@
+# Experimental native-player test release; it must never replace the stable release.
+name: Mac Native Player Test Release
+on:
+  push:
+    branches: [arena/64591193-freetube-with-account]
+    paths: [.github/workflows/mac-native-test-release.yml]
+permissions: {}
+jobs:
+  mac-build:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11
+          cache: false
+      - name: Install and run offline contracts
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          for test in tests/*.cjs; do node "$test"; done
+          pnpm run pack
+      - name: Test native addon and Vue player with synthetic HLS
+        run: |
+          set -euo pipefail
+          node _scripts/build-native-mac-player.cjs x64
+          NATIVE_PLAYER_RELEASE="$PWD/build/native/x64/player.node" pnpm exec electron tests/native-mac-player/electron-native-release-probe.cjs
+          headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
+          mkdir -p .cache/native-player-probe
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_NATIVE_TEST=1 \
+            -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
+            src/native/mactube-player.mm -o .cache/native-player-probe/testable-player.node
+          NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
+          pnpm exec webpack --config _scripts/native-player-ui-smoke.config.cjs
+          pnpm exec electron tests/native-mac-player/electron-native-ui-smoke.cjs
+          NATIVE_UI_INTEGRATED=1 pnpm exec webpack --config _scripts/native-player-ui-smoke.config.cjs
+          NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" pnpm exec electron tests/native-mac-player/electron-native-ui-integrated.cjs
+      - name: Build both native test apps
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          for arch in x64 arm64; do
+            if [ "$arch" = x64 ]; then args=''; else args=arm64; fi
+            MACTUBE_NATIVE_PLAYER=1 MACTUBE_NATIVE_TEST_BUILD=1 node _scripts/build.mjs $args
+            for ext in dmg zip; do
+              file="build/MacTube-Native-Test-0.26.0-$arch.$ext"
+              test -f "$file"
+              cp "$file" assets/
+            done
+          done
+      - name: Verify app bundles, native addons, markers and signatures
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            if [ "$arch" = x64 ]; then expected=x86_64; else expected=arm64; fi
+            dir="$RUNNER_TEMP/native-test/$arch"
+            mkdir -p "$dir"
+            ditto -x -k "assets/MacTube-Native-Test-0.26.0-$arch.zip" "$dir"
+            app="$dir/MacTube Native Test.app"
+            test -f "$app/Contents/Resources/app.asar"
+            test -f "$app/Contents/Resources/mac-native/experiment-enabled.txt"
+            test -f "$app/Contents/Resources/mac-native/licenses/SmartTubeIOS-GPL-3.0.txt"
+            test -f "$app/Contents/Resources/mac-native/licenses/SmartTubeIOS-NOTICE.txt"
+            addon="$app/Contents/Resources/mac-native/player.node"
+            test -f "$addon"
+            test "$(lipo -archs "$addon")" = "$expected"
+            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+            test "$(lipo -archs "$app/Contents/MacOS/$executable")" = "$expected"
+            codesign --verify --strict "$addon"
+            codesign --verify --deep --strict "$app"
+          done
+      - name: Create unpublished prerelease draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          **Experimental native player test — not a replacement for the regular MacTube build.** The separate app activates one anonymous iOS-shaped YouTube player request and AVPlayer HLS. It does not cycle to other sources if that request or playback fails. Real YouTube playback, the method used by your SmartTube installation, and sustained playback are not verified; YouTube may reject this request.
+
+          This is not the complete SmartTubeIOS implementation: it does not use its WebKit extraction, proof-token provider, authentication, or fallbacks. The test uses anonymous playback even when you are signed into MacTube. Your existing account remains in the app, but signed-in or account-restricted video playback is not supported by this experimental player. Video titles/IDs are sent to YouTube for playback; no browser credentials are imported.
+
+          MacTube's surrounding interface remains, but this test player has only basic play/pause, seeking, volume and mute. Captions, quality selection, fullscreen/PiP, some metadata and other player controls are not yet supported. Family-friendly-only mode blocks this experimental path. Video composition and audible sound still need a real Mac test. Offline tests use synthetic video and audio and cannot establish YouTube compatibility.
+
+          Choose arm64 for Apple Silicon or x64 for Intel. The app is called MacTube Native Test and can be kept alongside MacTube, but it uses the same FreeTube data and single-instance lock. Back up your FreeTube data before testing, and fully quit MacTube before opening the test app. To return to normal, quit the test app and open the regular MacTube app; your regular app is not replaced.
+
+          The builds are ad-hoc signed, not notarized; macOS may warn it cannot verify the developer. The app bundles are scanned with ClamAV, but a scan does not guarantee safety. No passwords, cookies, tokens, stream URLs or unfiltered logs are needed for testing.
+          NOTES
+          gh release create mac-native-test-1 assets/* --draft --prerelease --target "$GITHUB_SHA" --title 'MacTube Native Player Test 1' --notes-file "$RUNNER_TEMP/notes.md"
+  scan-and-publish:
+    needs: mac-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Download test bundles
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh release download mac-native-test-1 --pattern '*.zip' --dir assets
+          test -f assets/MacTube-Native-Test-0.26.0-x64.zip
+          test -f assets/MacTube-Native-Test-0.26.0-arm64.zip
+      - name: Install ClamAV and update signatures
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clamav clamav-freshclam unzip
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam
+      - name: Extract and scan bundles and application archives
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/asar-tool"
+          npm install --prefix "$RUNNER_TEMP/asar-tool" --ignore-scripts @electron/asar@3.4.1
+          for zip in assets/*.zip; do
+            dir="scan/$(basename "$zip" .zip)"
+            mkdir -p "$dir"
+            unzip -q "$zip" -d "$dir"
+            archive="$dir/MacTube Native Test.app/Contents/Resources/app.asar"
+            test -f "$archive"
+            node "$RUNNER_TEMP/asar-tool/node_modules/@electron/asar/bin/asar.js" extract "$archive" "$dir/app-contents"
+          done
+          clamscan --recursive --infected --max-filesize=500M --max-scansize=1G scan
+      - name: Publish prerelease without changing latest stable
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit mac-native-test-1 --draft=false --prerelease --latest=false
