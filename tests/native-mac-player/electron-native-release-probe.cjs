@@ -8,6 +8,7 @@ app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
   assert.equal(native.loadFile, undefined)
   assert.equal(native.loadLocalHls, undefined)
+  assert.equal(native.loadExperimentalLoopback, undefined)
   assert.equal(native.hasDecodedFrame, undefined)
   assert.equal(native.loadFixtureProxy, undefined)
   assert.equal(native.fixtureProxyStats, undefined)

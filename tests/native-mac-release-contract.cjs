@@ -9,6 +9,8 @@ assert.match(native, /#if defined\(MACTUBE_NATIVE_TEST\)[\s\S]*?"loadFile"[\s\S]
 assert.match(native, /"loadHls"/)
 assert.match(native, /components\.user \|\| components\.password \|\| components\.fragment/)
 assert.doesNotMatch(builder, /-DMACTUBE_NATIVE_TEST/)
+assert.doesNotMatch(builder, /-DMACTUBE_HLS_LOOPBACK_EXPERIMENT/)
+assert.match(native, /#if defined\(MACTUBE_HLS_LOOPBACK_EXPERIMENT\)[\s\S]*?"loadExperimentalLoopback"[\s\S]*?#endif/)
 assert.match(builder, /-arch/)
 assert.match(builder, /lipo/)
 assert.match(packaging, /MACTUBE_NATIVE_PLAYER === '1'/)

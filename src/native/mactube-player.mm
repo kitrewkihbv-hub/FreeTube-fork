@@ -243,6 +243,33 @@ static napi_value loadFixtureProxy(napi_env env, napi_callback_info info) {
 #endif
 #endif // MACTUBE_NATIVE_TEST
 
+#if defined(MACTUBE_HLS_LOOPBACK_EXPERIMENT)
+// Unshipped capability for a separately compiled experiment. The main process
+// must create and own the loopback proxy and must never accept this URL from a
+// renderer. A syntactically valid capability is not proof of proxy ownership.
+// This does not constrain AVPlayer's behavior or prove network isolation.
+static napi_value loadExperimentalLoopback(napi_env env, napi_callback_info info) {
+  if (!mainThread(env)) return nullptr;
+  if (!player) return fail(env, "Native player not attached");
+  size_t argc = 1; napi_value argv[1]; napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  size_t length = 0;
+  if (argc != 1 || napi_get_value_string_utf8(env, argv[0], nullptr, 0, &length) != napi_ok || length == 0 || length > 256) return fail(env, "Invalid experimental HLS source");
+  std::string value(length + 1, '\0');
+  if (napi_get_value_string_utf8(env, argv[0], value.data(), value.size(), &length) != napi_ok) return fail(env, "Invalid experimental HLS source");
+  value.resize(length);
+  if (value.find('\0') != std::string::npos) return fail(env, "Invalid experimental HLS source");
+  NSString *raw = [NSString stringWithUTF8String:value.c_str()];
+  NSURLComponents *url = raw ? [NSURLComponents componentsWithString:raw] : nil;
+  bool allowedPath = [url.percentEncodedPath rangeOfString:@"^/v1/[0-9a-f]{32}/[0-9a-f]{32}/index\\.m3u8$" options:NSRegularExpressionSearch].location != NSNotFound;
+  if (!url || ![url.scheme isEqualToString:@"http"] || ![url.host isEqualToString:@"127.0.0.1"] ||
+      !url.port || url.port.integerValue < 1 || url.port.integerValue > 65535 || url.user || url.password ||
+      url.query || url.fragment || !allowedPath || !url.URL) return fail(env, "Invalid experimental HLS source");
+  // Install without autoplay; the existing UI decides when to start.
+  [player replaceCurrentItemWithPlayerItem:makeItem(url.URL)];
+  return empty(env);
+}
+#endif
+
 // The URL comes exclusively from the main-process resolver, never from IPC.
 // HLS itself can refer to other resources and AVPlayer follows those network
 // requests; host-checking the initial manifest alone is not a network sandbox.
@@ -373,6 +400,9 @@ static napi_value init(napi_env env, napi_value exports) {
     { "fixturePlayerErrors", nullptr, fixturePlayerErrors, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "fixtureProxyTrace", nullptr, fixtureProxyTrace, nullptr, nullptr, nullptr, napi_default, nullptr },
 #endif
+#endif
+#if defined(MACTUBE_HLS_LOOPBACK_EXPERIMENT)
+    { "loadExperimentalLoopback", nullptr, loadExperimentalLoopback, nullptr, nullptr, nullptr, napi_default, nullptr },
 #endif
     { "loadHls", nullptr, loadHls, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "snapshot", nullptr, snapshot, nullptr, nullptr, nullptr, napi_default, nullptr },

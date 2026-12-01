@@ -199,7 +199,7 @@ app.whenReady().then(async () => {
     solve: sandboxSolver.solve,
     adapter: {
       attach: (handle, frame) => { const ok = native.attach(handle); native.setFrame(frame.x, frame.y, frame.width, frame.height); return ok },
-      loadLoopback: url => { loads++; native.loadLocalHls(url, false) },
+      loadLoopback: url => { loads++; native.loadExperimentalLoopback(url) },
       destroy: () => native.destroy()
     }
   })
@@ -250,6 +250,18 @@ app.whenReady().then(async () => {
   assert.equal(sentinelRequests, 0)
   assert.equal(native.attach(win.getNativeWindowHandle()), true)
   native.setFrame(20, 20, 320, 180)
+  // Invalid loopback capabilities must be rejected before AVPlayer sees them.
+  const token = 'a'.repeat(32), item = 'b'.repeat(32)
+  for (const invalid of [
+    `http://localhost:1234/v1/${token}/${item}/index.m3u8`,
+    `http://127.0.0.1:1234/v1/${token}/${item}/index.m3u8?x=1`,
+    `http://127.0.0.1:1234/v1/${token}/${item}/index.m3u8#x`,
+    `http://user@127.0.0.1:1234/v1/${token}/${item}/index.m3u8`,
+    `https://127.0.0.1:1234/v1/${token}/${item}/index.m3u8`,
+    `http://127.0.0.1:1234/v1/${token}/${item}/indexXm3u8`,
+    `http://127.0.0.1:1234/v1/${token}/${item}/index.m3u8\0ignored`,
+    'http://127.0.0.1:1234/fixture.m3u8'
+  ]) assert.throws(() => native.loadExperimentalLoopback(invalid), /Invalid experimental HLS source/)
   for (const invalid of ['https://example.invalid/fixture.m3u8', `${base}/elsewhere`, `http://user@127.0.0.1:${server.address().port}/fixture.m3u8`]) {
     assert.throws(() => native.loadFixtureProxy(invalid, '', ''), /Invalid fixture proxy input/)
   }
