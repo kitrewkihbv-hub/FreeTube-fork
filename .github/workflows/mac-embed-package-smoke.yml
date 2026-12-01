@@ -16,6 +16,7 @@ on:
       - src/main/index.js
       - src/preload/interface.js
       - tests/native-mac-player/native-mac-bundled-loader.cjs
+      - tests/native-mac-player/packaged-embed-smoke.cjs
 permissions: {}
 jobs:
   package-smoke:
@@ -65,3 +66,9 @@ jobs:
             codesign --verify --strict "$addon"
             codesign --verify --deep --strict "$app"
           done
+      - name: Exercise the packaged application's preload and guarded IPC
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/embed-package/x64/MacTube Embed Test.app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          node tests/native-mac-player/packaged-embed-smoke.cjs "$app/Contents/MacOS/$executable"
