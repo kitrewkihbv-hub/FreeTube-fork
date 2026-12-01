@@ -80,6 +80,10 @@ jobs:
           pnpm exec electron tests/native-mac-player/electron-native-ui-smoke.cjs
           NATIVE_UI_INTEGRATED=1 pnpm exec webpack --config _scripts/native-player-ui-smoke.config.cjs
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/testable-player.node" pnpm exec electron tests/native-mac-player/electron-native-ui-integrated.cjs
+          # Separate offline case: real Vue -> guarded IPC -> WKWebView fixture ->
+          # isolated synthetic solver -> loopback proxy -> AVPlayer. No YouTube.
+          HLS_UI_FIXTURE=1 NATIVE_WEBKIT_PROBE="$PWD/.cache/native-player-probe/webkit.node" NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/proxy-player.node" \
+            pnpm exec electron tests/native-mac-player/electron-webkit-hls-probe.cjs
       - name: Verify opt-in native addon in both packaged Mac apps (no release)
         run: |
           set -euo pipefail

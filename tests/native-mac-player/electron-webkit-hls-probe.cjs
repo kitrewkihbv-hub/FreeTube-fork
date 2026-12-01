@@ -26,7 +26,7 @@ let server, sentinel, win, sandboxSolver, loopbackSession
 let fixtureCounts = () => ({})
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function waitFor(fn, label) {
-  for (let i = 0; i < 200; i++) { if (fn()) return; await wait(100) }
+  for (let i = 0; i < 200; i++) { if (await fn()) return; await wait(100) }
   throw Error(`Timed out at ${label}`)
 }
 app.on('window-all-closed', () => {})
@@ -86,7 +86,7 @@ app.whenReady().then(async () => {
     sandbox: true, contextIsolation: true, nodeIntegration: false,
     preload: path.join(__dirname, 'native-ui-smoke-preload.cjs')
   } })
-  await win.loadURL('data:text/html,<html><body>Offline WebKit to AVPlayer</body></html>')
+  await win.loadURL('data:text/html,<html><body><div id="app"></div><style>.nativeSurface{width:320px;height:180px}</style></body></html>')
   let loads = 0, extractionGeneration = 0, resolverRequests = 0, resolverStatus = 'not-started', mapping = null
   const loopbackCounts = { master: 0, script: 0, videoPlaylist: 0, audioPlaylist: 0, video: 0, audio: 0 }
   // This is an in-memory fixture fetch, not a mapping that can reach YouTube.
@@ -205,24 +205,39 @@ app.whenReady().then(async () => {
   const call = script => win.webContents.executeJavaScript(script)
   const frame = '{x:20,y:20,width:320,height:180}'
   assert.deepEqual(await call(`window.ftElectron.startNativePlayer('invalid', ${frame})`), { status: 'invalid-input' })
-  const loopbackStarted = await call(`window.ftElectron.startNativePlayer('${id}', ${frame})`)
-  assert.deepEqual(loopbackStarted, { status: 'source-set' }, 'no signed or loopback URL reaches the renderer')
+  const uiFixture = process.env.HLS_UI_FIXTURE === '1'
+  if (uiFixture) {
+    const bundle = readFileSync(path.resolve(__dirname, '../../.cache/native-ui-smoke/renderer-integrated.js'), 'utf8')
+    await call(bundle)
+    await waitFor(() => call('window.nativeIntegratedSmoke.events.some(e => e[0] === "loaded")'), 'Vue component ready without metadata')
+    assert.equal(await call('window.nativeIntegratedSmoke.events.some(e => e[0] === "metadata" || e[0] === "error")'), false)
+  } else {
+    const loopbackStarted = await call(`window.ftElectron.startNativePlayer('${id}', ${frame})`)
+    assert.deepEqual(loopbackStarted, { status: 'source-set' }, 'no signed or loopback URL reaches the renderer')
+  }
   assert.equal(loads, 2); assert.equal(playerRequests, 2); assert.equal(resolverRequests, 2)
   await waitFor(() => native.snapshot().status === 1, 'loopback player ready')
   assert.equal(native.snapshot().rate, 0, 'fixture source does not autoplay')
-  assert.deepEqual(await call("window.ftElectron.controlNativePlayer('play')"), { status: 'ok' })
-  await waitFor(() => native.snapshot().seconds > 1, 'loopback player advancing')
+  if (uiFixture) await call('document.querySelector("button").click()')
+  else assert.deepEqual(await call("window.ftElectron.controlNativePlayer('play')"), { status: 'ok' })
+  await waitFor(() => native.snapshot().seconds > (uiFixture ? 7 : 1), 'loopback player advancing')
   await waitFor(() => native.hasDecodedFrame(), 'loopback decoded frame')
   assert.deepEqual(await call("window.ftElectron.controlNativePlayer('seek', 12)"), { status: 'ok' })
   await waitFor(() => native.snapshot().seconds > 12.25, 'loopback seek')
-  assert.deepEqual(await call("window.ftElectron.controlNativePlayer('pause')"), { status: 'ok' })
+  if (uiFixture) {
+    await waitFor(() => call('document.querySelector("button").getAttribute("aria-label") === "Pause"'), 'Vue playing state')
+    await call('document.querySelector("button").click()')
+  } else assert.deepEqual(await call("window.ftElectron.controlNativePlayer('pause')"), { status: 'ok' })
   await waitFor(() => native.snapshot().rate === 0, 'loopback pause')
   const state = await call('window.ftElectron.getNativePlayerSnapshot()')
   assert.equal(state.status, 'ok'); assert.equal(state.state.itemStatus, 1)
   assert(!JSON.stringify(state).includes('googlevideo') && !JSON.stringify(state).includes('127.0.0.1'))
   await waitFor(() => Object.values(loopbackCounts).every(value => value > 0), 'loopback separate audio and video')
   assert.equal(loopbackCounts.script, 1, 'only one player script request')
-  assert.deepEqual(await call('window.ftElectron.stopNativePlayer()'), { status: 'stopped' })
+  if (uiFixture) {
+    await call('window.nativeIntegratedSmoke.unmount()')
+    await waitFor(() => { try { native.snapshot(); return false } catch { return true } }, 'Vue teardown')
+  } else assert.deepEqual(await call('window.ftElectron.stopNativePlayer()'), { status: 'stopped' })
   loopbackSession = null; assert.throws(() => native.snapshot(), /not attached/)
   assert.deepEqual(await call("window.ftElectron.controlNativePlayer('play')"), { status: 'denied' })
   assert.equal(sentinelRequests, 0)

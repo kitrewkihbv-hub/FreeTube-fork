@@ -209,7 +209,7 @@ onMounted(async () => {
     const result = await window.ftElectron.startNativePlayer(props.videoId, rect())
     if (!active) return
     if (result.status !== 'source-set') { await fail(result.code); return }
-    emit('metadata', result.metadata)
+    if (result.metadata) emit('metadata', result.metadata)
     const sound = initialSound()
     const volumeResult = await window.ftElectron.controlNativePlayer('volume', sound.volume)
     const muteResult = await window.ftElectron.controlNativePlayer('muted', sound.muted)
