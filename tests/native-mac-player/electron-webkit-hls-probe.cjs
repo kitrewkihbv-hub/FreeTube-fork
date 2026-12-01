@@ -2,7 +2,7 @@
 // single-source session -> test-only HLS resource loader -> native AVPlayer.
 // The Google Video to loopback mapping is synthetic, not a production route.
 const assert = require('node:assert/strict')
-const { createServer } = require('node:http')
+const { createServer, request: httpRequest } = require('node:http')
 const { readFileSync } = require('node:fs')
 const path = require('node:path')
 const { app, BrowserWindow, ipcMain, session: electronSession } = require('electron')
@@ -12,6 +12,7 @@ const { solveHlsN } = require('../../src/main/nativeHlsNSolver.cjs')
 const { resolveWebKitHls, playerScriptUrl } = require('../../src/main/nativeWebHlsResolver.cjs')
 const { createSandboxedHlsSolver } = require('../../src/main/nativeHlsSolverSandbox.cjs')
 const { createWebHlsFixtureSession } = require('../../src/main/nativeWebHlsFixtureSession.cjs')
+const { createAnonymousHlsTransport } = require('../../src/main/nativeHlsTransportExperiment.cjs')
 const webkit = require(path.resolve(process.env.NATIVE_WEBKIT_PROBE))
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const bytes = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
@@ -51,6 +52,8 @@ app.whenReady().then(async () => {
       playerRequests++
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ videoDetails: { videoId: id }, streamingData: { hlsManifestUrl: fakeManifest } }))
+    } else if (u.pathname === '/player-script') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' }); res.end(fakePlayer)
     } else if (u.pathname === '/fixture.m3u8') {
       playlistRequests++
       const mode = u.searchParams.get('mode')
@@ -63,7 +66,7 @@ app.whenReady().then(async () => {
       if (mode === 'evil') res.end(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n${blocked}\n`)
       else if (mode === 'evil-attribute') res.end(`#EXTM3U\n#EXT-X-MAP:URI="${blocked}"\n#EXTINF:1,\n/n/abc/media.mp4\n`)
       else if (mode === 'oversized') res.end('#EXTM3U\n' + '#'.repeat(1024 * 1024 + 1))
-      else res.end(process.env.HLS_FIXTURE_SINGLE === '1' ? variant : master)
+      else res.end(mode === 'transport' ? master : (process.env.HLS_FIXTURE_SINGLE === '1' ? variant : master))
     } else if (u.pathname === '/n/fedcba/variant.m3u8' || u.pathname === '/n/fedcba/audio.m3u8') {
       const audio = u.pathname.endsWith('/audio.m3u8')
       if (audio) audioPlaylistRequests++; else variantRequests++
@@ -89,27 +92,31 @@ app.whenReady().then(async () => {
   await win.loadURL('data:text/html,<html><body><div id="app"></div><style>.nativeSurface{width:320px;height:180px}</style></body></html>')
   let loads = 0, extractionGeneration = 0, resolverRequests = 0, resolverStatus = 'not-started', mapping = null
   const loopbackCounts = { master: 0, script: 0, videoPlaylist: 0, audioPlaylist: 0, video: 0, audio: 0 }
-  // This is an in-memory fixture fetch, not a mapping that can reach YouTube.
+  // The actual transport runs with mocked DNS and a strictly loopback HTTP
+  // adapter. This cannot reach YouTube and does not test real TLS or DNS.
+  const fixtureRoutes = new Map([
+    [fakeManifest, ['master', '/fixture.m3u8?mode=transport']],
+    [playerScriptUrl('deadbeef'), ['script', '/player-script']],
+    ['https://manifest.googlevideo.com/n/fedcba/variant.m3u8', ['videoPlaylist', '/n/fedcba/variant.m3u8']],
+    ['https://manifest.googlevideo.com/n/fedcba/audio.m3u8', ['audioPlaylist', '/n/fedcba/audio.m3u8']],
+    ['https://manifest.googlevideo.com/n/fedcba/media.mp4', ['video', '/n/fedcba/media.mp4']],
+    ['https://manifest.googlevideo.com/n/fedcba/audio.mp4', ['audio', '/n/fedcba/audio.mp4']]
+  ])
+  const transport = createAnonymousHlsTransport({
+    lookup: async () => [{ address: '1.1.1.1', family: 4 }],
+    request: (url, options, callback) => {
+      const fixture = fixtureRoutes.get(url.href)
+      if (!fixture) throw Error('unexpected fixture request')
+      return httpRequest(`${base}${fixture[1]}`, { method: options.method, headers: options.headers, agent: false }, callback)
+    }
+  })
   async function fetchLoopbackFixture(url, options) {
     assert.equal(options.redirect, 'error'); assert.equal(options.credentials, 'omit')
     assert(!options.headers.Cookie && !options.headers.Authorization)
-    let data, key
-    if (url === fakeManifest) { data = master; key = 'master' }
-    else if (url === playerScriptUrl('deadbeef')) { data = fakePlayer; key = 'script' }
-    else if (url === 'https://manifest.googlevideo.com/n/fedcba/variant.m3u8') { data = variant; key = 'videoPlaylist' }
-    else if (url === 'https://manifest.googlevideo.com/n/fedcba/audio.m3u8') { data = audioVariant; key = 'audioPlaylist' }
-    else if (url === 'https://manifest.googlevideo.com/n/fedcba/media.mp4') { data = bytes; key = 'video' }
-    else if (url === 'https://manifest.googlevideo.com/n/fedcba/audio.mp4') { data = audioBytes; key = 'audio' }
-    else throw Error('unexpected fixture request')
-    loopbackCounts[key]++
-    if (options.headers.Range) {
-      const match = /^bytes=(\d+)-(\d*)$/.exec(options.headers.Range)
-      assert(match && Buffer.isBuffer(data))
-      const start = Number(match[1]), end = match[2] ? Math.min(Number(match[2]), data.length - 1) : data.length - 1
-      if (start > end) return new Response(null, { status: 416 })
-      return new Response(data.subarray(start, end + 1), { status: 206, headers: { 'content-type': key === 'audio' ? 'audio/mp4' : 'video/mp4', 'content-length': String(end - start + 1), 'content-range': `bytes ${start}-${end}/${data.length}` } })
-    }
-    return new Response(data, { status: 200, headers: { 'content-length': String(Buffer.byteLength(data)), 'content-type': key === 'audio' ? 'audio/mp4' : 'video/mp4' } })
+    const fixture = fixtureRoutes.get(url)
+    if (!fixture) throw Error('unexpected fixture request')
+    loopbackCounts[fixture[0]]++
+    return transport(url, options)
   }
   sandboxSolver = createSandboxedHlsSolver({ BrowserWindow, session: electronSession, scripts: solverScripts })
   const session = createNativeSingleSourceSession({
