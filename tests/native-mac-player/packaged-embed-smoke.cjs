@@ -13,7 +13,7 @@ const child = spawn(app, [
   `--remote-debugging-port=${port}`,
   `--user-data-dir=${path.join(process.env.RUNNER_TEMP, 'packaged-embed-profile')}`,
   '--proxy-server=http://127.0.0.1:1',
-  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE bundle'
 ], { stdio: 'ignore', env: { ...process.env, HOME: path.join(process.env.RUNNER_TEMP, 'packaged-embed-home') } })
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function target() {
@@ -56,7 +56,7 @@ async function run() {
   }
   // Fixed categories only; do not log URLs, user data or unfiltered exceptions.
   if (mode !== 'embed') {
-    const state = await evaluate("JSON.stringify({ bridge: typeof window.ftElectron, method: typeof window.ftElectron?.getNativePlayerMode, ready: document.readyState })")
+    const state = await evaluate("JSON.stringify({ bridge: typeof window.ftElectron, method: typeof window.ftElectron?.getNativePlayerMode, ready: document.readyState, appRoot: !!document.querySelector('#app'), errorPage: document.body?.innerText?.includes('ERR_') === true, origin: location.protocol })")
     const safeMode = typeof mode === 'string' && /^[a-z-]{1,30}$/.test(mode) ? mode : String(mode === null ? 'null' : typeof mode)
     throw Error(`Packaged embed availability: ${safeMode}; renderer=${state}`)
   }
