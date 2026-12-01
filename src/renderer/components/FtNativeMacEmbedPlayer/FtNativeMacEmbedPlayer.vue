@@ -19,6 +19,7 @@ let active = true
 let mounted = false
 let generation = 0
 let startRequested = false
+let lease = null
 let ready = false
 let stopPromise = Promise.resolve()
 let observer = null
@@ -36,7 +37,7 @@ function queueFrame() {
     if (!active || !ready || !surface.value) return
     const frame = getFrame()
     if (document.hidden) frame.x = -1
-    window.ftElectron.setNativeEmbedFrame(frame).catch(() => {})
+    window.ftElectron.setNativeEmbedFrame(lease, frame).catch(() => {})
   })
 }
 function reset() {
@@ -49,8 +50,10 @@ function reset() {
   window.removeEventListener('scroll', queueFrame, true)
   document.removeEventListener('visibilitychange', queueFrame)
   if (startRequested) {
+    const oldLease = lease
     startRequested = false
-    stopPromise = stopPromise.then(() => window.ftElectron.stopNativeEmbed()).catch(() => {})
+    lease = null
+    stopPromise = stopPromise.then(() => window.ftElectron.stopNativeEmbed(oldLease)).catch(() => {})
   }
   return stopPromise
 }
@@ -59,8 +62,11 @@ async function start() {
   await reset()
   if (!active || current !== generation || !surface.value) return
   try {
+    const bytes = new Uint8Array(16)
+    window.crypto.getRandomValues(bytes)
+    lease = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
     startRequested = true
-    const result = await window.ftElectron.startNativeEmbed(props.videoId, getFrame())
+    const result = await window.ftElectron.startNativeEmbed(props.videoId, getFrame(), lease)
     if (!active || current !== generation) return
     if (result.status !== 'source-set') { await reset(); if (active && current === generation) emit('error'); return }
     ready = true

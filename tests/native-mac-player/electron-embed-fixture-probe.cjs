@@ -6,6 +6,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { app, BrowserWindow, ipcMain } = require('electron')
 const { createNativePlaybackBroker } = require('../../src/main/nativePlaybackBroker.cjs')
+const { createNativeEmbedBroker } = require('../../src/main/nativeEmbedBrokerExperiment.cjs')
 const { createAnonymousEmbedDocument } = require('../../src/main/nativeYoutubeEmbedExperiment.cjs')
 const native = require(path.resolve(process.env.NATIVE_EMBED_PROBE))
 const bytes = fs.readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
@@ -125,6 +126,12 @@ app.whenReady().then(async () => {
   ipcMain.handle('native-test-start', (event, videoId, frame) => broker.start(event, videoId, frame))
   ipcMain.handle('native-test-stop', event => broker.stop(event))
   ipcMain.handle('native-test-control', (event, command, value) => broker.control(event, command, value))
+  const embedBroker = createNativeEmbedBroker({ session, adapter: native,
+    isAppUrl: url => url.startsWith('data:text/html,'), windowForSender: sender => BrowserWindow.fromWebContents(sender) })
+  const embedLeases = []
+  ipcMain.handle('native-test-embed-start', (event, id, frame, lease) => { embedLeases.push(lease); return embedBroker.start(event, id, frame, lease) })
+  ipcMain.handle('native-test-embed-stop', (event, lease) => embedBroker.stop(event, lease))
+  ipcMain.handle('native-test-embed-frame', (event, lease, frame) => embedBroker.frame(event, lease, frame))
   const call = script => win.webContents.executeJavaScript(script)
   const rect = '{x:20,y:20,width:320,height:180}'
   assert.deepEqual(await call(`window.ftElectron.startNativePlayer('https://evil.invalid/', ${rect})`), { status: 'invalid-input' })
@@ -137,8 +144,8 @@ app.whenReady().then(async () => {
   assert.equal(native.snapshot(), 'idle'); assert.equal(forbidden, 0)
   assert.deepEqual(await call(`window.ftElectron.controlNativePlayer('frame', ${rect})`), { status: 'denied' })
 
-  // Mount the real (not yet Watch-wired) Vue embed surface, through the same
-  // isolated preload and broker, over the cross-origin local WebKit fixture.
+  // Mount the real (not yet Watch-wired) Vue embed surface, through the
+  // isolated preload and experimental lease broker, over the local fixture.
   await call(fs.readFileSync(path.resolve(__dirname, '../../.cache/native-embed-fixture/renderer.js'), 'utf8'))
   await waitFor(() => brokerStarts === 2, 'Vue component start')
   await waitFor(() => native.snapshot() === 'paused', 'Vue embedded video playback')
@@ -147,6 +154,10 @@ app.whenReady().then(async () => {
   await call("window.nativeEmbedSmoke.setVideo('lmnopqrstuv')")
   await waitFor(() => brokerStarts === 3 && native.snapshot() === 'paused', 'Vue video change')
   assert.deepEqual(brokerVideoIds, ['abcdefghijk', 'abcdefghijk', 'lmnopqrstuv'])
+  assert.equal(embedLeases.length, 2); assert.notEqual(embedLeases[0], embedLeases[1])
+  assert.deepEqual(await call(`window.ftElectron.stopNativeEmbed('${embedLeases[0]}')`), { status: 'denied' })
+  assert.deepEqual(await call(`window.ftElectron.setNativeEmbedFrame('${embedLeases[0]}', ${rect})`), { status: 'denied' })
+  assert.equal(native.snapshot(), 'paused', 'stale component cannot stop replacement')
   assert.deepEqual(await call('window.nativeEmbedSmoke.events'), ['source-set', 'source-set'])
   await call('window.nativeEmbedSmoke.unmount()')
   await waitFor(() => native.snapshot() === 'idle', 'Vue component teardown')

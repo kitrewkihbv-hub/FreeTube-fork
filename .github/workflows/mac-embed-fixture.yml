@@ -7,6 +7,8 @@ on:
       - .github/workflows/mac-embed-fixture.yml
       - src/native/mactube-embed-fixture.mm
       - src/main/nativePlaybackBroker.cjs
+      - src/main/nativeEmbedBrokerExperiment.cjs
+      - tests/native-embed-broker-experiment.cjs
       - src/main/nativeSingleSourceSession.cjs
       - src/main/nativeYoutubeEmbedExperiment.cjs
       - tests/native-youtube-embed-experiment.cjs
@@ -39,6 +41,7 @@ jobs:
           headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
           mkdir -p "$RUNNER_TEMP/embed-probe/native"
           node tests/native-embed-fixture-contract.cjs
+          node tests/native-embed-broker-experiment.cjs
           node tests/native-youtube-embed-experiment.cjs
           NODE_PATH="$RUNNER_TEMP/embed-probe/node_modules" EMBED_NODE_MODULES="$RUNNER_TEMP/embed-probe/node_modules" \
             "$RUNNER_TEMP/embed-probe/node_modules/.bin/webpack" --config _scripts/native-embed-fixture.config.cjs
