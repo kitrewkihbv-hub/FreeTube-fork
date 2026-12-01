@@ -106,16 +106,24 @@ static const char kWebKitHlsInterceptor[] = R"MACTUBE_JS(
     return originalSend.apply(this, arguments)
   }
   const originalFetch = window.fetch
+  // Cloning a response tees its stream; bound simultaneous readers so a page
+  // cannot make the interceptor retain arbitrarily many response bodies. The
+  // outer extraction timeout still tears down permanently stalled readers.
+  const maxReaders = 4
+  let activeReaders = 0
   if (typeof originalFetch === 'function') {
     window.fetch = function (input) {
       const requestedId = isPlayer(input) ? pageId() : null
       const result = originalFetch.apply(this, arguments)
       if (requestedId) result.then(async response => {
-        const reader = response.clone().body?.getReader()
-        if (!reader) return
-        const chunks = []
-        let total = 0
+        if (sent || activeReaders >= maxReaders) return
+        activeReaders++
+        let reader
         try {
+          reader = response.clone().body?.getReader()
+          if (!reader) return
+          const chunks = []
+          let total = 0
           while (true) {
             const part = await reader.read()
             if (part.done) break
@@ -126,7 +134,10 @@ static const char kWebKitHlsInterceptor[] = R"MACTUBE_JS(
           const decoder = new TextDecoder()
           const text = chunks.map(chunk => decoder.decode(chunk, { stream: true })).join('') + decoder.decode()
           inspect(text, requestedId)
-        } finally { reader.cancel().catch(() => {}) }
+        } finally {
+          activeReaders--
+          if (reader) { try { reader.cancel().catch(() => {}) } catch { /* best effort */ } }
+        }
       }).catch(() => {})
       return result
     }

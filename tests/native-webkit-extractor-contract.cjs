@@ -8,7 +8,7 @@ assert.ok(source)
 const id = 'abcdefghijk', other = 'lmnopqrstuv'
 const manifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/synthetic?secret=fake'
 const payload = (videoId = id, url = manifest) => ({ videoDetails: { videoId }, streamingData: { hlsManifestUrl: url } })
-function makeContext(schedule = callback => queueMicrotask(callback)) {
+function makeContext(schedule = callback => queueMicrotask(callback), suppliedFetch = null) {
   const messages = []
   const location = { href: `https://www.youtube.com/watch?v=${id}`, hostname: 'www.youtube.com', origin: 'https://www.youtube.com' }
   let responseBody = JSON.stringify(payload())
@@ -29,7 +29,7 @@ function makeContext(schedule = callback => queueMicrotask(callback)) {
   let scripts = []
   const window = {
     webkit: { messageHandlers: { mactubeHls: { postMessage: value => messages.push(value) } } },
-    fetch: () => hold ? new Promise(resolve => { fetchFinish = resolve }) : Promise.resolve(new Response(responseBody))
+    fetch: suppliedFetch || (() => hold ? new Promise(resolve => { fetchFinish = resolve }) : Promise.resolve(new Response(responseBody)))
   }
   const document = { addEventListener: (event, callback) => { handlers[event] = callback }, querySelectorAll: () => scripts }
   const context = { location, window, document, XMLHttpRequest: XHR, URL, TextDecoder, Response, setTimeout: schedule }
@@ -87,6 +87,28 @@ async function test() {
   }
   {
     const f = makeContext(); f.setResponse('x'.repeat(2 * 1024 * 1024 + 1)); await f.window.fetch('/youtubei/v1/player'); await settle(); assert.equal(f.messages.length, 0)
+  }
+  {
+    let clones = 0, cancellations = 0
+    const pending = []
+    const response = { clone() {
+      clones++
+      return { body: { getReader: () => ({
+        read: () => new Promise(resolve => pending.push(resolve)),
+        cancel: () => { cancellations++; return Promise.resolve() }
+      }) } }
+    } }
+    const f = makeContext(undefined, () => Promise.resolve(response))
+    await Promise.all(Array.from({ length: 8 }, () => f.window.fetch('/youtubei/v1/player')))
+    await settle()
+    assert.equal(clones, 4, 'only four stalled cloned responses are retained')
+    pending.shift()({ done: true }); await settle()
+    assert.equal(cancellations, 1, 'a finished reader is cancelled')
+    await f.window.fetch('/youtubei/v1/player'); await settle()
+    assert.equal(clones, 5, 'a finished reader frees capacity')
+    for (const finish of pending) finish({ done: true })
+    await settle(); assert.equal(cancellations, 5)
+    assert.equal(f.messages.length, 0)
   }
   {
     const f = makeContext(); f.hold(); const pending = f.window.fetch('/youtubei/v1/player')
