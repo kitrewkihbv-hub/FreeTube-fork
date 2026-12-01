@@ -1,0 +1,150 @@
+# Separate prerelease only; the normal/stable app is never replaced.
+name: Mac Embed Player Diagnostic Test Release
+on:
+  push:
+    branches: [arena/64591193-freetube-with-account]
+    paths: [.github/workflows/mac-embed-test-2-release.yml]
+permissions: {}
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 11
+          cache: false
+      - name: Offline contracts, lint and application bundles
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          for test in tests/*.cjs; do node "$test"; done
+          pnpm run pack
+          node tests/native-mac-player/native-mac-bundled-loader.cjs dist/main.js
+      - name: Offline WebKit embed fixture
+        run: |
+          set -euo pipefail
+          headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
+          mkdir -p .cache/native-embed-release
+          EMBED_NODE_MODULES="$PWD/node_modules" pnpm exec webpack --config _scripts/native-embed-fixture.config.cjs
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_embed_fixture -DMACTUBE_EMBED_FIXTURE_TEST=1 \
+            -I"$headers" -framework AppKit -framework WebKit src/native/mactube-embed-fixture.mm -o .cache/native-embed-release/embed-fixture.node
+          NATIVE_EMBED_PROBE="$PWD/.cache/native-embed-release/embed-fixture.node" pnpm exec electron tests/native-mac-player/electron-embed-fixture-probe.cjs
+          MACTUBE_EMBED_TEST_BUILD=1 node _scripts/build-native-mac-embed.cjs x64
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_embed_experiment -DMACTUBE_EMBED_EXPERIMENT=1 -DMACTUBE_EMBED_LOCAL_TEST=1 \
+            -I"$headers" -framework AppKit -framework WebKit src/native/mactube-embed-experiment.mm -o .cache/native-embed-release/experiment-fixture.node
+          NATIVE_EMBED_EXPERIMENT_RELEASE="$PWD/build/native/x64/embed.node" NATIVE_EMBED_EXPERIMENT="$PWD/.cache/native-embed-release/experiment-fixture.node" \
+            pnpm exec electron tests/native-mac-player/electron-embed-experiment-probe.cjs
+      - name: Package both test apps and verify binaries
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          for arch in x64 arm64; do
+            if [ "$arch" = x64 ]; then args=''; expected=x86_64; else args=arm64; expected=arm64; fi
+            MACTUBE_EMBED_TEST_BUILD=1 node _scripts/build.mjs $args
+            for ext in dmg zip; do
+              file="build/MacTube-Embed-Test-0.26.0-$arch.$ext"
+              test -f "$file"
+              cp "$file" assets/
+            done
+            dir="$RUNNER_TEMP/embed-release/$arch"
+            mkdir -p "$dir"
+            ditto -x -k "assets/MacTube-Embed-Test-0.26.0-$arch.zip" "$dir"
+            app="$dir/MacTube Embed Test.app"
+            test -f "$app/Contents/Resources/app.asar"
+            test -f "$app/Contents/Resources/mac-native/embed-enabled.txt"
+            test ! -e "$app/Contents/Resources/mac-native/experiment-enabled.txt"
+            test ! -e "$app/Contents/Resources/mac-native/player.node"
+            addon="$app/Contents/Resources/mac-native/embed.node"
+            test -f "$addon"
+            test "$(lipo -archs "$addon")" = "$expected"
+            executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+            test "$(lipo -archs "$app/Contents/MacOS/$executable")" = "$expected"
+            codesign --verify --strict "$addon"
+            codesign --verify --deep --strict "$app"
+          done
+      - name: Offline packaged Watch route smoke test
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/embed-release/x64/MacTube Embed Test.app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          printf '\n127.0.0.1 www.youtube.com\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          PACKAGED_EMBED_OFFLINE=1 node tests/native-mac-player/packaged-embed-smoke.cjs "$app/Contents/MacOS/$executable"
+      - name: Create unpublished prerelease draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          **Diagnostic test: the reported failure is not yet fixed.** This version adds only safe, fixed failure categories to the error message so its cause can be narrowed down; no passwords, tokens, raw URLs or logs are included.
+
+          **Experimental embedded-player test, not a replacement for regular MacTube.** This uses one anonymous YouTube iframe in a separate native WKWebView. It will not cycle to other playback sources if it fails. Offline synthetic playback and packaging tests passed, but **real YouTube playback, sound, reliability, visible composition and compatibility with your SmartTube installation have not been verified**. YouTube may reject the embed, request sign-in, show an error or advertising, or refuse particular videos.
+
+          The test keeps the surrounding app and account; the experimental player does not use the MacTube account or import browser credentials. Its nonpersistent WebKit session sends the video ID and playback requests to YouTube/Google. The network rules are experimental and are not a complete network sandbox. Family-friendly-only mode blocks this player because it cannot verify video status before loading.
+
+          Use the embedded YouTube controls. Local playback history/progress, captions, quality, autoplay, keyboard shortcuts, fullscreen and PiP are unverified or unsupported, and video details may be limited. A blank player or an error does not indicate a fallback is being attempted. Do not share passwords, cookies, tokens, or unfiltered diagnostic logs.
+
+          Choose arm64 for Apple Silicon or x64 for Intel. The app is named MacTube Embed Test and can sit alongside the regular app; it uses the same FreeTube data and single-instance lock, so back up your data and fully quit the regular app before testing. To revert, quit the test and open the regular app.
+
+          Ad-hoc signed, not notarized; macOS may warn that it cannot verify the developer. Bundles are scanned with ClamAV before publication, which does not guarantee safety.
+          NOTES
+          gh release create mac-embed-test-2 assets/* --draft --prerelease --target "$GITHUB_SHA" --title 'MacTube Embedded Player Diagnostic Test 2' --notes-file "$RUNNER_TEMP/notes.md"
+  scan-and-publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Download test bundles
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh release download mac-embed-test-2 --pattern '*.zip' --dir assets
+          test -f assets/MacTube-Embed-Test-0.26.0-x64.zip
+          test -f assets/MacTube-Embed-Test-0.26.0-arm64.zip
+      - name: Install ClamAV and update signatures
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clamav clamav-freshclam unzip
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam
+      - name: Extract and scan bundles and application archives
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/asar-tool"
+          npm install --prefix "$RUNNER_TEMP/asar-tool" --ignore-scripts @electron/asar@3.4.1
+          for zip in assets/*.zip; do
+            dir="scan/$(basename "$zip" .zip)"
+            mkdir -p "$dir"
+            unzip -q "$zip" -d "$dir"
+            archive="$dir/MacTube Embed Test.app/Contents/Resources/app.asar"
+            test -f "$archive"
+            node "$RUNNER_TEMP/asar-tool/node_modules/@electron/asar/bin/asar.js" extract "$archive" "$dir/app-contents"
+          done
+          clamscan --recursive --infected --max-filesize=500M --max-scansize=1G scan
+      - name: Publish prerelease without changing latest stable
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit mac-embed-test-2 --draft=false --prerelease --latest=false
