@@ -4,6 +4,7 @@ on:
   push:
     branches: [arena/64591193-freetube-with-account]
     paths: [.github/workflows/mac-tv-validation.yml]
+  workflow_dispatch:
 permissions: {}
 jobs:
   validation:
