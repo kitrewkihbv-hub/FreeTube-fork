@@ -1,6 +1,7 @@
 // Unshipped native-HLS solver experiment. A dedicated sandboxed Electron
 // renderer runs one solver job with a separate in-memory session, restrictive
-// CSP and a deny-all network filter. Only use trusted, bundled solver scripts;
+// CSP and a web-request deny filter; these are not a complete network sandbox.
+// Only use trusted, bundled solver scripts;
 // input player code is untrusted. This module is not wired to live playback.
 const { randomUUID } = require('node:crypto')
 const { MAX_PLAYER } = require('./nativeHlsNSolver.cjs')
@@ -36,6 +37,7 @@ function createSandboxedHlsSolver({ BrowserWindow, session, scripts, timeoutMs =
     try {
       isolated = session.fromPartition(`mactube-hls-solver-${randomUUID()}`, { cache: false })
       isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+      isolated.setPermissionCheckHandler(() => false)
       isolated.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
         callback({ cancel: details.url !== documentUrl || details.resourceType !== 'mainFrame' })
       })
@@ -47,6 +49,7 @@ function createSandboxedHlsSolver({ BrowserWindow, session, scripts, timeoutMs =
       win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
       win.webContents.on('will-navigate', event => event.preventDefault())
       win.webContents.on('will-redirect', event => event.preventDefault())
+      win.webContents.on('will-attach-webview', event => event.preventDefault())
       const interrupted = new Promise((_, reject) => {
         cancelActive = code => reject(failure(code))
         onAbort = () => cancelActive?.('cancelled')
@@ -57,7 +60,8 @@ function createSandboxedHlsSolver({ BrowserWindow, session, scripts, timeoutMs =
       // confined to the renderer; the output wrapper exposes only a bounded n.
       const cleanInput = { type: 'player', player: input.player, requests: [{ type: 'n', challenges: [input.requests[0].challenges[0]] }] }
       const challenge = cleanInput.requests[0].challenges[0]
-      const code = `(function(){${scripts.join('\n')}\nconst output=jsc(${JSON.stringify(cleanInput)});` +
+      const hardening = `for(const name of ['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection','WebTransport','WebSocket','EventSource','Worker','SharedWorker']){try{Object.defineProperty(globalThis,name,{value:undefined,writable:false,configurable:false})}catch{}};`
+      const code = `(function(){${hardening}${scripts.join('\n')}\nconst output=jsc(${JSON.stringify(cleanInput)});` +
         `const value=output?.type==='result'&&output.responses?.[0]?.type==='result'?output.responses[0].data?.[${JSON.stringify(challenge)}]:null;` +
         `return typeof value==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(value)?value:null;})()`
       const work = (async () => {

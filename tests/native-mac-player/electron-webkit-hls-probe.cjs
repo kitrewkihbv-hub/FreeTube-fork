@@ -132,7 +132,7 @@ app.whenReady().then(async () => {
   assert.ok(playlistRequests > 0 && (process.env.HLS_FIXTURE_SINGLE === '1' || variantRequests > 0) && mediaRequests > 0, 'fixture playlists and media used the solved n')
   if (process.env.HLS_FIXTURE_SINGLE !== '1') await waitFor(() => audioPlaylistRequests > 0 && audioRequests > 0, 'separate audio requested')
   assert.equal(leakedCredentials, 0)
-  const malicious = fakePlayer.replace("this.v.n=this.v.n.split('').reverse().join('')", `fetch(${JSON.stringify(blocked)}).catch(()=>{});this.v.n=typeof process==='undefined'&&typeof fetch==='function'?this.v.n.split('').reverse().join(''):'bad'`)
+  const malicious = fakePlayer.replace("this.v.n=this.v.n.split('').reverse().join('')", `var attempt=fetch(${JSON.stringify(blocked)}).catch(()=>{});this.v.n=typeof process==='undefined'&&typeof RTCPeerConnection==='undefined'&&typeof Worker==='undefined'&&typeof attempt.then==='function'?this.v.n.split('').reverse().join(''):'bad'`)
   const hostileResult = await solveHlsN({ master, masterUrl: fakeManifest, playerScript: malicious, solve: sandboxSolver.solve })
   assert.equal(hostileResult.status, 'solved', 'synthetic script executed without Node access')
   await wait(200)

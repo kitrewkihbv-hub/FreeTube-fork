@@ -22,12 +22,11 @@ function isTrustedChild(value, base) {
 function findHlsChallenge(master, masterUrl) {
   if (typeof master !== 'string' || Buffer.byteLength(master, 'utf8') > MAX_PLAYLIST || !isTrustedHlsUrl(masterUrl)) return { status: 'invalid-input' }
   const lines = master.split(/\r?\n/)
-  if (lines[0]?.trim() !== '#EXTM3U' || lines.length > 20000) return { status: 'invalid-playlist' }
+  if (lines[0]?.trim() !== '#EXTM3U' || lines.length > 20000 || lines.some(line => line.trim().startsWith('#EXT-X-DEFINE:'))) return { status: 'invalid-playlist' }
   let awaitingVariant = false
   for (const raw of lines) {
     const line = raw.trim()
     if (!line) continue
-    if (line.startsWith('#EXT-X-DEFINE:')) return { status: 'invalid-playlist' }
     if (line.startsWith('#EXT-X-STREAM-INF:')) {
       if (awaitingVariant) return { status: 'invalid-playlist' }
       awaitingVariant = true
@@ -37,10 +36,14 @@ function findHlsChallenge(master, masterUrl) {
     if (!awaitingVariant) return { status: 'invalid-playlist' }
     const child = isTrustedChild(line, masterUrl)
     if (!child) return { status: 'invalid-playlist' }
-    const occurrences = [...child.pathname.matchAll(/\/n\/([^/]+)\//g)]
+    const segments = child.pathname.split('/')
+    const occurrences = []
+    for (let i = 0; i + 2 < segments.length; i++) {
+      if (segments[i] === 'n') occurrences.push(segments[i + 1])
+    }
     if (!occurrences.length) return { status: 'no-challenge' }
-    if (occurrences.length !== 1 || !SAFE_CHALLENGE.test(occurrences[0][1])) return { status: 'invalid-playlist' }
-    return { status: 'challenge', value: occurrences[0][1] }
+    if (occurrences.length !== 1 || !SAFE_CHALLENGE.test(occurrences[0])) return { status: 'invalid-playlist' }
+    return { status: 'challenge', value: occurrences[0] }
   }
   return { status: awaitingVariant ? 'invalid-playlist' : 'no-variant' }
 }

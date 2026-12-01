@@ -9,7 +9,7 @@ function environment() {
   let work = () => Promise.resolve('fedcba')
   const session = { fromPartition(name, options) {
     const entry = { name, options, webRequest: { onBeforeRequest: (_filter, handler) => { entry.filter = handler } },
-      setPermissionRequestHandler: handler => { entry.permission = handler }, clearStorageData: async () => { entry.storageCleared = true }, clearCache: async () => { entry.cacheCleared = true } }
+      setPermissionRequestHandler: handler => { entry.permission = handler }, setPermissionCheckHandler: handler => { entry.permissionCheck = handler }, clearStorageData: async () => { entry.storageCleared = true }, clearCache: async () => { entry.cacheCleared = true } }
     sessions.push(entry); return entry
   } }
   class BrowserWindow {
@@ -41,6 +41,7 @@ async function test() {
   e.sessions[0].filter({ url: 'https://secret.invalid/', resourceType: 'xhr' }, result => { denied = result.cancel })
   assert.equal(allowed, false); assert.equal(denied, true)
   let permission; e.sessions[0].permission(null, 'media', result => { permission = result }); assert.equal(permission, false)
+  assert.equal(e.sessions[0].permissionCheck(null, 'media'), false)
   assert.equal(e.sessions[0].storageCleared, true); assert.equal(e.sessions[0].cacheCleared, true)
   assert.equal(e.sessions[0].name.startsWith('persist:'), false)
   e.setWork(() => Promise.reject(Error('https://secret.invalid/token')))

@@ -22,6 +22,8 @@ async function test() {
     '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://u@manifest.googlevideo.com/n/abc/x',
     '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://manifest.googlevideo.com/n/a%2Fb/x',
     '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://manifest.googlevideo.com/n/a/x/n/b/x',
+    '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://manifest.googlevideo.com/n/a/n/b/x',
+    '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n/n/abc/x\n#EXT-X-DEFINE:NAME="x",VALUE="bad"',
     '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n#EXT-X-STREAM-INF:BANDWIDTH=2\n/n/abc/x'
   ]) assert.deepEqual(findHlsChallenge(invalid, masterUrl), { status: 'invalid-playlist' })
   assert.deepEqual(findHlsChallenge('x'.repeat(MAX_PLAYLIST + 1), masterUrl), { status: 'invalid-input' })

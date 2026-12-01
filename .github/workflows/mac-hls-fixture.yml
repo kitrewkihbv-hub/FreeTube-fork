@@ -9,7 +9,11 @@ on:
       - src/native/mactube-player.mm
       - src/native/mactube-webkit-probe.mm
       - src/native/webkit-hls-interceptor.h
+      - src/main/nativeHlsNSolver.cjs
+      - src/main/nativeHlsSolverSandbox.cjs
+      - src/main/nativeWebHlsResolver.cjs
       - tests/native-mac-player/electron-webkit-hls-probe.cjs
+      - tests/native-mac-player/electron-webkit-extractor-probe.cjs
 permissions: {}
 jobs:
   fixture:
@@ -32,6 +36,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/hls-probe/native"
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_webkit_probe -DMACTUBE_WEBKIT_TEST=1 \
             -I"$headers" -framework AppKit -framework WebKit src/native/mactube-webkit-probe.mm -o "$RUNNER_TEMP/hls-probe/native/webkit.node"
+          if NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_WEBKIT_PROBE="$RUNNER_TEMP/hls-probe/native/webkit.node" \
+            "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-webkit-extractor-probe.cjs > "$RUNNER_TEMP/hls-probe/webkit.log" 2>&1; then
+            cat "$RUNNER_TEMP/hls-probe/webkit.log"
+          else
+            cat "$RUNNER_TEMP/hls-probe/webkit.log"
+            detail=$(grep -aE '^WebKit fixture (failed|timed out)' "$RUNNER_TEMP/hls-probe/webkit.log" | tail -1 || true)
+            echo "::error::${detail:-WebKit extraction fixture failed without diagnostic}"
+            exit 1
+          fi
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_NATIVE_TEST=1 -DMACTUBE_HLS_PROXY_TEST=1 \
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             src/native/mactube-player.mm -o "$RUNNER_TEMP/hls-probe/native/player.node"
