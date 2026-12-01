@@ -132,7 +132,15 @@ static napi_value loadLocalHls(napi_env env, napi_callback_info info) {
   NSString *raw = [NSString stringWithUTF8String:value.c_str()];
   NSURLComponents *url = raw ? [NSURLComponents componentsWithString:raw] : nil;
   if (!url || ![url.scheme isEqualToString:@"http"] || ![url.host isEqualToString:@"127.0.0.1"] ||
-      ![url.path isEqualToString:@"/fixture.m3u8"] || !url.port || url.user || url.password || url.query || url.fragment) {
+      !url.port || url.user || url.password || url.query || url.fragment) {
+    return fail(env, "Untrusted test HLS URL");
+  }
+  bool allowedPath = [url.path isEqualToString:@"/fixture.m3u8"];
+#if defined(MACTUBE_HLS_PROXY_TEST)
+  // Fixture-only opaque loopback capability, never accepted in release builds.
+  allowedPath = allowedPath || [url.path rangeOfString:@"^/v1/[0-9a-f]{32}/[0-9a-f]{32}/index\\.m3u8$" options:NSRegularExpressionSearch].location != NSNotFound;
+#endif
+  if (!allowedPath) {
     return fail(env, "Untrusted test HLS URL");
   }
   [player replaceCurrentItemWithPlayerItem:makeItem(url.URL)];

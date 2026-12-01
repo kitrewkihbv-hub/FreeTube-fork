@@ -11,7 +11,10 @@ on:
       - src/native/webkit-hls-interceptor.h
       - src/main/nativeHlsNSolver.cjs
       - src/main/nativeHlsSolverSandbox.cjs
+      - src/main/nativeLoopbackHlsProxy.cjs
       - src/main/nativeWebHlsResolver.cjs
+      - tests/native-loopback-hls-proxy.cjs
+      - tests/native-mac-player/electron-loopback-hls-probe.cjs
       - tests/native-mac-player/electron-webkit-hls-probe.cjs
       - tests/native-mac-player/electron-webkit-extractor-probe.cjs
 permissions: {}
@@ -48,6 +51,16 @@ jobs:
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_NATIVE_TEST=1 -DMACTUBE_HLS_PROXY_TEST=1 \
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             src/native/mactube-player.mm -o "$RUNNER_TEMP/hls-probe/native/player.node"
+          node tests/native-loopback-hls-proxy.cjs
+          if NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
+            "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-loopback-hls-probe.cjs > "$RUNNER_TEMP/hls-probe/loopback.log" 2>&1; then
+            cat "$RUNNER_TEMP/hls-probe/loopback.log"
+          else
+            cat "$RUNNER_TEMP/hls-probe/loopback.log"
+            detail=$(grep -aE '^Loopback HLS fixture (failed|timed out)' "$RUNNER_TEMP/hls-probe/loopback.log" | tail -1 || true)
+            echo "::error::${detail:-Loopback HLS fixture failed without diagnostic}"
+            exit 1
+          fi
           if NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_WEBKIT_PROBE="$RUNNER_TEMP/hls-probe/native/webkit.node" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
             "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-webkit-hls-probe.cjs > "$RUNNER_TEMP/hls-probe/output.log" 2>&1; then
             cat "$RUNNER_TEMP/hls-probe/output.log"

@@ -1,0 +1,70 @@
+const assert = require('node:assert/strict')
+const http = require('node:http')
+const { createLoopbackHlsProxy, parseRange } = require('../src/main/nativeLoopbackHlsProxy.cjs')
+
+const root = 'https://manifest.googlevideo.com/api/manifest/hls_variant/n/abc/master.m3u8'
+const requests = []
+const files = new Map([
+  [root.replace('/n/abc/', '/n/xyz/'), '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",URI="audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=123,AUDIO="audio"\nvideo.m3u8\n'],
+  ['https://manifest.googlevideo.com/api/manifest/hls_variant/n/xyz/video.m3u8', '#EXTM3U\n#EXT-X-MAP:URI="init.mp4",BYTERANGE="3@0"\n#EXTINF:1,\nsegment.mp4\n#EXT-X-ENDLIST\n'],
+  ['https://manifest.googlevideo.com/api/manifest/hls_variant/n/xyz/audio.m3u8', '#EXTM3U\n#EXTINF:1,\naudio.mp4\n#EXT-X-ENDLIST\n'],
+  ['https://manifest.googlevideo.com/api/manifest/hls_variant/n/xyz/init.mp4', 'abcdef'],
+  ['https://manifest.googlevideo.com/api/manifest/hls_variant/n/xyz/segment.mp4', 'ghijkl'],
+  ['https://manifest.googlevideo.com/api/manifest/hls_variant/n/xyz/audio.mp4', 'mnopqr']
+])
+async function fakeFetch(url, options) {
+  requests.push({ url, options })
+  const value = files.get(url)
+  if (!value) return new Response('', { status: 404 })
+  if (options.headers.Range) {
+    const range = parseRange(options.headers.Range)
+    const end = Math.min(range.end ?? value.length - 1, value.length - 1)
+    return new Response(value.slice(range.start, end + 1), { status: 206, headers: { 'content-range': `bytes ${range.start}-${end}/${value.length}`, 'content-length': String(end - range.start + 1), 'content-type': 'video/mp4' } })
+  }
+  return new Response(value, { status: 200, headers: { 'content-length': String(Buffer.byteLength(value)), 'content-type': 'video/mp4' } })
+}
+function get(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    http.get(url, { headers }, response => {
+      const chunks = []
+      response.on('data', chunk => chunks.push(chunk))
+      response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString() }))
+      response.on('error', reject)
+    }).on('error', reject)
+  })
+}
+const uris = text => [...text.matchAll(/http:\/\/127\.0\.0\.1:[^"\s]+/g)].map(match => match[0])
+async function main() {
+  assert.throws(() => createLoopbackHlsProxy({ rootUrl: 'https://evil.test/x', fetch: fakeFetch }))
+  const proxy = createLoopbackHlsProxy({ rootUrl: root, mapping: { unsolved: 'abc', solved: 'xyz' }, fetch: fakeFetch })
+  const address = await proxy.start()
+  const master = await get(address)
+  assert.equal(master.status, 200)
+  assert(!master.body.includes('googlevideo'))
+  const [audioUrl, videoUrl] = uris(master.body)
+  const video = await get(videoUrl)
+  const [init, segment] = uris(video.body)
+  const audio = await get(audioUrl)
+  assert.equal((await get(uris(audio.body)[0])).body, 'mnopqr')
+  const range = await get(init, { Range: 'bytes=1-3' })
+  assert.equal(range.status, 206); assert.equal(range.body, 'bcd'); assert.equal(range.headers['content-range'], 'bytes 1-3/6')
+  assert.equal((await get(segment)).body, 'ghijkl')
+  assert.equal((await get(init, { Range: 'bytes=0-1,3-4' })).status, 416)
+  assert.equal((await get(address, { Origin: 'https://evil.test' })).status, 404)
+  assert.equal((await get(address, { Host: 'evil.test' })).status, 404)
+  assert.equal((await get(address.replace(/\/v1\/[a-f0-9]{32}\//, '/v1/' + '0'.repeat(32) + '/'))).status, 404)
+  assert(requests.every(({ options }) => options.redirect === 'error' && options.credentials === 'omit' && !options.headers.Cookie && !options.headers.Authorization))
+  assert(requests.every(({ url }) => !url.includes('/n/abc/')))
+  files.set(root.replace('/n/abc/', '/n/xyz/'), '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://evil.test/playlist\n')
+  assert.equal((await get(address)).status, 502)
+  files.set(root.replace('/n/abc/', '/n/xyz/'), '#EXTM3U\n#EXT-X-DEFINE:NAME="x",VALUE="y"\n')
+  assert.equal((await get(address)).status, 502)
+  proxy.stop()
+  await assert.rejects(proxy.start())
+  const badRedirect = createLoopbackHlsProxy({ rootUrl: root, fetch: async () => ({ status: 200, redirected: true }) })
+  const redirectUrl = await badRedirect.start()
+  assert.equal((await get(redirectUrl)).status, 502)
+  badRedirect.stop()
+  console.log('native loopback HLS proxy tests passed')
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -1,0 +1,215 @@
+// Unshipped single-session HLS proxy experiment. Unlike the custom AVAsset
+// resource loader, this serves media through an opaque loopback capability so
+// the main process can reject cross-host redirects without exposing signed URLs
+// to the renderer. No cookies or bearer credentials are forwarded. Live use
+// requires further security review and integration; fixture tests only.
+const http = require('node:http')
+const { randomBytes } = require('node:crypto')
+const { Readable, Transform } = require('node:stream')
+const { pipeline } = require('node:stream/promises')
+const { isTrustedHlsUrl } = require('./nativeIosHlsResolver.cjs')
+
+const MAX_PLAYLIST = 1024 * 1024
+const MAX_MEDIA = 32 * 1024 * 1024
+const MAX_ROUTES = 4096
+const MAX_ACTIVE = 16
+const TIMEOUT_MS = 20000
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15'
+const SAFE_N = /^[A-Za-z0-9_-]{1,256}$/
+const opaque = () => randomBytes(16).toString('hex')
+
+function validTarget(value, base) {
+  try {
+    const url = new URL(value, base)
+    if (url.href.length > 16000 || url.protocol !== 'https:' || url.username || url.password || url.port || url.hash ||
+        !(url.hostname === 'googlevideo.com' || url.hostname.endsWith('.googlevideo.com'))) return null
+    return url
+  } catch { return null }
+}
+function mapN(url, mapping) {
+  const result = new URL(url.href)
+  if (mapping) {
+    const segments = result.pathname.split('/')
+    for (let i = 0; i + 2 < segments.length; i++) {
+      if (segments[i] === 'n' && segments[i + 1] === mapping.unsolved) segments[i + 1] = mapping.solved
+    }
+    result.pathname = segments.join('/')
+  }
+  return result
+}
+function parseRange(value) {
+  if (value == null) return null
+  if (typeof value !== 'string' || value.length > 80) return false
+  const match = /^bytes=(\d+)-(\d*)$/.exec(value)
+  if (!match) return false
+  const start = Number(match[1]), end = match[2] ? Number(match[2]) : null
+  if (!Number.isSafeInteger(start) || start > 1_000_000_000_000 ||
+      (end !== null && (!Number.isSafeInteger(end) || end < start || end > 1_000_000_000_000))) return false
+  return { start, end, header: `bytes=${start}-${end ?? ''}` }
+}
+function parseContentRange(value, range) {
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(value || '')
+  if (!match) return null
+  const [start, end, total] = match.slice(1).map(Number)
+  if (![start, end, total].every(Number.isSafeInteger) || start !== range.start || end < start || total <= end ||
+      (range.end !== null && end > range.end) || end - start + 1 > MAX_MEDIA) return null
+  return { start, end, total, length: end - start + 1 }
+}
+async function readText(response, limit, signal) {
+  const reader = response.body?.getReader()
+  if (!reader) throw Error('invalid response')
+  const chunks = []
+  let length = 0
+  try {
+    while (true) {
+      if (signal.aborted) throw Error('cancelled')
+      const { done, value } = await reader.read()
+      if (done) break
+      length += value.byteLength
+      if (length > limit) throw Error('too large')
+      chunks.push(value)
+    }
+    const bytes = new Uint8Array(length)
+    let offset = 0
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } finally {
+    try { reader.cancel().catch(() => {}) } catch { /* best effort */ }
+    reader.releaseLock()
+  }
+}
+
+function createLoopbackHlsProxy({ rootUrl, mapping = null, fetch: request }) {
+  if (!isTrustedHlsUrl(rootUrl) || typeof request !== 'function' || (mapping &&
+      (!SAFE_N.test(mapping.unsolved || '') || !SAFE_N.test(mapping.solved || '') || mapping.unsolved === mapping.solved))) {
+    throw Error('Invalid HLS proxy input')
+  }
+  // Copy caller state so a later mutation cannot alter a registered route.
+  mapping = mapping ? { unsolved: mapping.unsolved, solved: mapping.solved } : null
+  const token = opaque(), routes = new Map(), controllers = new Set()
+  let server, port, started = false, stopped = false, active = 0
+  const urlFor = (id, kind) => `http://127.0.0.1:${port}/v1/${token}/${id}/${kind === 'playlist' ? 'index.m3u8' : 'resource.mp4'}`
+  function addRoute(target, kind, staged) {
+    const url = validTarget(target)
+    if (!url || routes.size + staged.length >= MAX_ROUTES) throw Error('invalid resource')
+    const id = opaque()
+    staged.push([id, { url: mapN(url, mapping).href, kind }])
+    return urlFor(id, kind)
+  }
+  function rewrite(master, base) {
+    if (typeof master !== 'string' || Buffer.byteLength(master, 'utf8') > MAX_PLAYLIST) throw Error('invalid playlist')
+    const lines = master.split(/\r?\n/)
+    if (lines[0]?.trim() !== '#EXTM3U' || lines.length > 20000) throw Error('invalid playlist')
+    const staged = []
+    let variantNext = false
+    const output = lines.map(raw => {
+      const line = raw.trim()
+      if (!line) return raw
+      if (line.startsWith('#EXT-X-DEFINE:')) throw Error('unsupported playlist')
+      if (line.startsWith('#EXT-X-STREAM-INF:')) {
+        if (variantNext) throw Error('invalid playlist')
+        variantNext = true
+        return raw
+      }
+      if (!line.startsWith('#')) {
+        const target = validTarget(line, base)
+        if (!target) throw Error('invalid resource')
+        const kind = variantNext ? 'playlist' : 'media'
+        variantNext = false
+        return addRoute(target.href, kind, staged)
+      }
+      if (/URI\s*=/i.test(line)) {
+        const matches = [...line.matchAll(/(?:^|[:,])URI="([^"]+)"/g)]
+        if (matches.length !== 1 || (line.match(/URI\s*=/gi) || []).length !== 1) throw Error('invalid URI attribute')
+        const target = validTarget(matches[0][1], base)
+        if (!target) throw Error('invalid resource')
+        const kind = /^#EXT-X-(?:MEDIA|I-FRAME-STREAM-INF|RENDITION-REPORT):/.test(line) ? 'playlist' : 'media'
+        const replacement = addRoute(target.href, kind, staged)
+        const at = matches[0].index + matches[0][0].indexOf('"') + 1
+        return line.slice(0, at) + replacement + line.slice(at + matches[0][1].length)
+      }
+      return raw
+    })
+    if (variantNext || stopped) throw Error('invalid playlist')
+    for (const [id, resource] of staged) routes.set(id, resource)
+    return output.join('\n')
+  }
+  async function serve(req, res) {
+    const host = `127.0.0.1:${port}`
+    const match = /^\/v1\/([a-f0-9]{32})\/([a-f0-9]{32})\/(index\.m3u8|resource\.mp4)$/.exec(req.url || '')
+    if (stopped || req.headers.host !== host || req.headers.origin || req.method !== 'GET' || !match || match[1] !== token) { res.writeHead(404); res.end(); return }
+    const resource = routes.get(match[2])
+    if (!resource || (resource.kind === 'playlist' ? 'index.m3u8' : 'resource.mp4') !== match[3]) { res.writeHead(404); res.end(); return }
+    const range = parseRange(req.headers.range)
+    if (range === false || (range && resource.kind === 'playlist')) { res.writeHead(416); res.end(); return }
+    if (active >= MAX_ACTIVE) { res.writeHead(503); res.end(); return }
+    active++
+    const controller = new AbortController()
+    controllers.add(controller)
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+    const interrupted = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(Error('cancelled')), { once: true }))
+    const onClose = () => { if (!res.writableFinished) controller.abort() }
+    res.on('close', onClose)
+    try {
+      const headers = { 'User-Agent': UA, Origin: 'https://www.youtube.com', Referer: 'https://www.youtube.com/' }
+      if (range) headers.Range = range.header
+      const response = await Promise.race([request(resource.url, { method: 'GET', headers, credentials: 'omit', redirect: 'error', signal: controller.signal }), interrupted])
+      if (controller.signal.aborted || stopped || !response || response.redirected ||
+          (response.url && response.url !== resource.url) || response.status !== (range ? 206 : 200)) throw Error('fetch failed')
+      const lengthHeader = response.headers?.get('content-length')
+      if (lengthHeader && (!/^\d+$/.test(lengthHeader) || Number(lengthHeader) > (resource.kind === 'playlist' ? MAX_PLAYLIST : MAX_MEDIA))) throw Error('too large')
+      if (resource.kind === 'playlist') {
+        const text = await Promise.race([readText(response, MAX_PLAYLIST, controller.signal), interrupted])
+        const rewritten = rewrite(text, resource.url)
+        if (controller.signal.aborted || stopped) throw Error('cancelled')
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': Buffer.byteLength(rewritten), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
+        res.end(rewritten)
+      } else {
+        const contentRange = range ? parseContentRange(response.headers?.get('content-range'), range) : null
+        if (range && (!contentRange || (lengthHeader && Number(lengthHeader) !== contentRange.length))) throw Error('invalid range')
+        if (!response.body) throw Error('invalid response')
+        const mime = response.headers?.get('content-type')?.split(';')[0].trim().toLowerCase()
+        const contentType = ['video/mp4', 'audio/mp4', 'video/mp2t'].includes(mime) ? mime : 'application/octet-stream'
+        const headers = { 'Content-Type': contentType, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+        if (lengthHeader) headers['Content-Length'] = lengthHeader
+        if (contentRange) { headers['Content-Range'] = `bytes ${contentRange.start}-${contentRange.end}/${contentRange.total}`; headers['Content-Length'] = String(contentRange.length) }
+        let count = 0
+        const limit = new Transform({ transform(chunk, _encoding, callback) {
+          count += chunk.length
+          if (count > MAX_MEDIA || (contentRange && count > contentRange.length)) callback(Error('too large'))
+          else callback(null, chunk)
+        }, flush(callback) { callback((contentRange && count !== contentRange.length) || (lengthHeader && count !== Number(lengthHeader)) ? Error('invalid length') : null) } })
+        res.writeHead(range ? 206 : 200, headers)
+        await pipeline(Readable.fromWeb(response.body), limit, res, { signal: controller.signal })
+      }
+    } catch {
+      if (!res.headersSent && !res.destroyed) { res.writeHead(502, { 'Cache-Control': 'no-store' }); res.end() } else if (!res.destroyed) res.destroy()
+    } finally {
+      clearTimeout(timer); res.removeListener('close', onClose); controllers.delete(controller); controller.abort(); active--
+    }
+  }
+  async function start() {
+    if (started || stopped) throw Error('HLS proxy unavailable')
+    started = true
+    server = http.createServer((req, res) => { serve(req, res).catch(() => { if (!res.destroyed) res.destroy() }) })
+    server.headersTimeout = 10000
+    server.requestTimeout = 20000
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+    if (stopped) { server.close(); throw Error('HLS proxy unavailable') }
+    port = server.address().port
+    const staged = []
+    const root = addRoute(rootUrl, 'playlist', staged)
+    for (const [id, resource] of staged) routes.set(id, resource)
+    return root
+  }
+  function stop() {
+    if (stopped) return
+    stopped = true
+    for (const controller of controllers) controller.abort()
+    controllers.clear(); routes.clear()
+    server?.close()
+    server?.closeAllConnections?.()
+  }
+  return { start, stop }
+}
+module.exports = { createLoopbackHlsProxy, parseRange, parseContentRange }
