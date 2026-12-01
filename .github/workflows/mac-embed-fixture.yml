@@ -8,6 +8,8 @@ on:
       - src/native/mactube-embed-fixture.mm
       - src/main/nativePlaybackBroker.cjs
       - src/main/nativeSingleSourceSession.cjs
+      - src/main/nativeYoutubeEmbedExperiment.cjs
+      - tests/native-youtube-embed-experiment.cjs
       - src/renderer/components/FtNativeMacEmbedPlayer/**
       - _scripts/native-embed-fixture.config.cjs
       - tests/native-mac-player/native-ui-smoke-preload.cjs
@@ -37,6 +39,7 @@ jobs:
           headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
           mkdir -p "$RUNNER_TEMP/embed-probe/native"
           node tests/native-embed-fixture-contract.cjs
+          node tests/native-youtube-embed-experiment.cjs
           NODE_PATH="$RUNNER_TEMP/embed-probe/node_modules" EMBED_NODE_MODULES="$RUNNER_TEMP/embed-probe/node_modules" \
             "$RUNNER_TEMP/embed-probe/node_modules/.bin/webpack" --config _scripts/native-embed-fixture.config.cjs
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_embed_fixture -DMACTUBE_EMBED_FIXTURE_TEST=1 \
