@@ -37,6 +37,13 @@ async function test() {
   assert.equal(requests.length, 1, 'unsafe player id is never fetched')
   assert.deepEqual(await resolveWebKitHls(id, { extract, fetch: async () => new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nhttps://attacker.invalid/n/abcdef/x'), solve }), { status: 'invalid-playlist' })
   assert.deepEqual(await resolveWebKitHls(id, { extract, fetch: async () => new Response('x', { status: 403 }), solve }), { status: 'network-failed' })
+  for (const badResponse of [
+    { ok: true, redirected: true },
+    { ok: true, url: 'https://attacker.invalid/redirect-target' }
+  ]) assert.deepEqual(await resolveWebKitHls(id, { extract, fetch: async () => badResponse, solve }), { status: 'network-failed' })
+  let solverCalled = false
+  assert.deepEqual(await resolveWebKitHls(id, { extract, fetch: async url => url === manifestUrl ? new Response(master) : { ok: true, redirected: true }, solve: async () => { solverCalled = true } }), { status: 'network-failed' })
+  assert.equal(solverCalled, false, 'redirected player script is never executed')
   assert.deepEqual(await resolveWebKitHls(id, { extract, fetch: async () => { throw Error('https://secret.invalid/token') }, solve }), { status: 'network-failed' })
   assert.deepEqual(await resolveWebKitHls(id, { extract, fetch: async () => new Response('x', { headers: { 'content-length': '1048577' } }), solve }), { status: 'response-too-large' })
   assert.deepEqual(await resolveWebKitHls(id, { extract, fetch, solve: async () => { throw Error('secret') } }), { status: 'solver-failed' })
@@ -51,6 +58,20 @@ async function test() {
   controller.abort(); assert.deepEqual(await pending, { status: 'cancelled' })
   finishExtract({ manifestUrl, playerId }); await new Promise(resolve => setImmediate(resolve))
   assert.equal(requests.length, 0, 'late extraction cannot start network after cancellation')
+  let streamPulled, bodyCancelled = false, count = 0
+  const pulled = new Promise(resolve => { streamPulled = resolve })
+  const abortStream = new AbortController()
+  const stalled = resolveWebKitHls(id, { extract, solve, signal: abortStream.signal, fetch: async () => {
+    count++
+    return new Response(new ReadableStream({
+      pull() { streamPulled(); return new Promise(() => {}) },
+      cancel() { bodyCancelled = true }
+    }, { highWaterMark: 0 }))
+  } })
+  await pulled; abortStream.abort()
+  assert.deepEqual(await stalled, { status: 'cancelled' })
+  assert.equal(bodyCancelled, true, 'stalled response body is cancelled')
+  assert.equal(count, 1, 'cancellation never starts a player-script request')
   console.log('Offline single WebKit HLS route, bounded requests, trust and cancellation passed')
 }
 test().catch(error => { console.error(error); process.exitCode = 1 })
