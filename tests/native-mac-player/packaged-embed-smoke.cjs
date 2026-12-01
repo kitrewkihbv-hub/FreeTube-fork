@@ -55,7 +55,11 @@ async function run() {
     await wait(300)
   }
   // Fixed categories only; do not log URLs, user data or unfiltered exceptions.
-  if (mode !== 'embed') throw Error(`Packaged embed availability: ${['off', 'unavailable'].includes(mode) ? mode : 'unexpected'}`)
+  if (mode !== 'embed') {
+    const state = await evaluate("JSON.stringify({ bridge: typeof window.ftElectron, method: typeof window.ftElectron?.getNativePlayerMode, ready: document.readyState })")
+    const safeMode = typeof mode === 'string' && /^[a-z-]{1,30}$/.test(mode) ? mode : String(mode === null ? 'null' : typeof mode)
+    throw Error(`Packaged embed availability: ${safeMode}; renderer=${state}`)
+  }
   const result = await evaluate("window.ftElectron.startNativeEmbed('invalid', {x: 10, y: 10, width: 320, height: 180}, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
   assert.equal(result?.status, 'invalid-input', 'Packaged IPC reaches the guarded embed broker')
   socket.close()
