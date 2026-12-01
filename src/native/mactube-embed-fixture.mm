@@ -22,6 +22,7 @@
 @property(nonatomic, copy) NSString *wrapperPath;
 @property(nonatomic) NSUInteger generation;
 - (BOOL)attach:(NSView *)parent;
+- (void)compileCandidate:(NSString *)json;
 - (void)start:(NSInteger)port embedPort:(NSInteger)embedPort path:(NSString *)path;
 - (BOOL)frameX:(double)x y:(double)y width:(double)width height:(double)height;
 - (void)destroy;
@@ -45,6 +46,26 @@
   }];
   self.port = 0; self.embedPort = 0; self.wrapperPath = nil;
   self.status = @"idle";
+}
+- (void)compileCandidate:(NSString *)json {
+  if (![self.status isEqualToString:@"idle"]) return;
+  self.status = @"candidate-compiling";
+  NSUInteger generation = self.generation;
+  NSString *identifier = [NSString stringWithFormat:@"mactube-policy-fixture-%@", NSUUID.UUID.UUIDString];
+  NSURL *directory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:identifier] isDirectory:YES];
+  BOOL made = [[NSFileManager defaultManager] createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:nil];
+  WKContentRuleListStore *store = made ? [WKContentRuleListStore storeWithURL:directory] : nil;
+  if (!store) { [[NSFileManager defaultManager] removeItemAtURL:directory error:nil]; self.status = @"candidate-failed"; return; }
+  [store compileContentRuleListForIdentifier:identifier encodedContentRuleList:json completionHandler:^(WKContentRuleList *list, NSError *error) {
+    [store removeContentRuleListForIdentifier:identifier completionHandler:^(NSError *removeError) {
+      BOOL removed = [[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.generation == generation && [self.status isEqualToString:@"candidate-compiling"]) {
+          self.status = list && !error && !removeError && removed ? @"candidate-ready" : @"candidate-failed";
+        }
+      });
+    }];
+  }];
 }
 - (BOOL)attach:(NSView *)parent {
   [self destroy];
@@ -147,6 +168,20 @@ static napi_value attach(napi_env env, napi_callback_info info) {
   if (!parent || ![parent isKindOfClass:[NSView class]] || ![fixture attach:parent]) return error(env, "Native view unavailable");
   return done(env);
 }
+static napi_value compileCandidate(napi_env env, napi_callback_info info) {
+  if (!thread(env)) return nullptr;
+  size_t argc = 1; napi_value args[1]; napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  size_t length = 0;
+  if (argc != 1 || ![fixture.status isEqualToString:@"idle"] || napi_get_value_string_utf8(env, args[0], nullptr, 0, &length) != napi_ok || !length || length > 16384) return error(env, "Invalid fixture policy");
+  std::string text(length + 1, '\0');
+  if (napi_get_value_string_utf8(env, args[0], text.data(), text.size(), &length) != napi_ok) return error(env, "Invalid fixture policy");
+  text.resize(length);
+  if (text.find('\0') != std::string::npos) return error(env, "Invalid fixture policy");
+  NSString *json = [NSString stringWithUTF8String:text.c_str()];
+  if (!json) return error(env, "Invalid fixture policy");
+  [fixture compileCandidate:json];
+  return done(env);
+}
 static napi_value setFrame(napi_env env, napi_callback_info info) {
   if (!thread(env)) return nullptr;
   size_t argc = 4; napi_value args[4]; napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
@@ -186,6 +221,7 @@ static napi_value init(napi_env env, napi_value exports) {
   fixture = [MTEmbedFixture new];
   napi_property_descriptor props[] = {
     { "attach", nullptr, attach, nullptr, nullptr, nullptr, napi_default, nullptr },
+    { "compileCandidate", nullptr, compileCandidate, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "setFrame", nullptr, setFrame, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "start", nullptr, start, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "snapshot", nullptr, snapshot, nullptr, nullptr, nullptr, napi_default, nullptr },

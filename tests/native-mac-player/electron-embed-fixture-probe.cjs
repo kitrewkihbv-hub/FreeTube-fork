@@ -9,6 +9,7 @@ const { createNativePlaybackBroker } = require('../../src/main/nativePlaybackBro
 const { createNativeEmbedBroker } = require('../../src/main/nativeEmbedBrokerExperiment.cjs')
 const { createNativeEmbedSession } = require('../../src/main/nativeEmbedSessionExperiment.cjs')
 const { createAnonymousEmbedDocument } = require('../../src/main/nativeYoutubeEmbedExperiment.cjs')
+const { createEmbedNetworkRules } = require('../../src/main/nativeEmbedNetworkPolicyExperiment.cjs')
 const native = require(path.resolve(process.env.NATIVE_EMBED_PROBE))
 const bytes = fs.readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
 let fixture, embedServer, sentinel, win, forbidden = 0, watches = 0, embeds = 0, media = 0, redirects = 0
@@ -23,6 +24,12 @@ async function waitFor(predicate, label) {
   throw Error(`${label} timed out: ${native.snapshot()}`)
 }
 app.whenReady().then(async () => {
+  // Compile and clean the proposed live-destination rules without loading any
+  // page; this checks WebKit syntax only, not real network containment.
+  native.compileCandidate(JSON.stringify(createEmbedNetworkRules(12345)))
+  await waitFor(() => native.snapshot() === 'candidate-ready' || native.snapshot() === 'candidate-failed', 'candidate rules compile')
+  assert.equal(native.snapshot(), 'candidate-ready')
+  native.destroy()
   sentinel = http.createServer((_req, res) => { forbidden++; res.end() })
   await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
   const serve = (req, res) => {
