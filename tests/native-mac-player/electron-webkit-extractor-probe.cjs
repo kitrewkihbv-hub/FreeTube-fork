@@ -13,6 +13,7 @@ const body = obj => JSON.stringify(obj).replaceAll('<', '\\u003c')
 const watchdog = setTimeout(() => { console.error('WebKit fixture timed out'); app.exit(1) }, 45000)
 let server, sentinel
 let subframeRequests = 0, slowRequests = 0, slowResponses = 0, allowedRequests = 0, redirectRequests = 0, deniedRequests = 0
+const cookieSeen = { firstPage: false, firstFetch: false, secondPage: false, secondFetch: false }
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function waitUntil(predicate) {
   for (let i = 0; i < 50; i++) { if (predicate()) return; await wait(50) }
@@ -44,11 +45,19 @@ app.whenReady().then(async () => {
       return
     }
     if (u.pathname === '/child-hit') { subframeRequests++; res.writeHead(204); res.end(); return }
+    if (u.pathname === '/cookie-check') {
+      const key = u.searchParams.get('case') === 'first' ? 'firstFetch' : 'secondFetch'
+      cookieSeen[key] = !!req.headers.cookie?.includes('fixture_marker=synthetic')
+      res.writeHead(204); res.end(); return
+    }
     if (u.pathname === '/allowed-hit') { allowedRequests++; res.writeHead(204); res.end(); return }
     if (u.pathname === '/redirect') { redirectRequests++; res.writeHead(302, { Location: blocked }); res.end(); return }
     if (u.pathname !== '/watch') { res.writeHead(404); res.end(); return }
     const scenario = u.searchParams.get('scenario')
     const video = u.searchParams.get('v')
+    if (scenario === 'cookie-first' || scenario === 'cookie-second') {
+      cookieSeen[scenario === 'cookie-first' ? 'firstPage' : 'secondPage'] = !!req.headers.cookie?.includes('fixture_marker=synthetic')
+    }
     let script = ''
     if (scenario === 'fetch' || scenario === 'second' || scenario === 'slow') {
       script = `${scenario === 'fetch' ? 'window.ytcfg={get:()=>"https://www.youtube.com/s/player/deadbeef/player_es6/base.js"};' : ''}fetch('/youtubei/v1/player?scenario=${scenario}&v=${video}', {method:'POST'}).catch(()=>{})`
@@ -60,6 +69,10 @@ app.whenReady().then(async () => {
       script = `fetch('/youtubei/v1/player?scenario=wrong&v=${video}', {method:'POST'}).catch(()=>{})`
     } else if (scenario === 'untrusted') {
       script = `window.webkit.messageHandlers.mactubeHls.postMessage(${body({ videoId: video, manifestUrl: 'https://manifest.googlevideo.com.evil.invalid/api/manifest/hls_playlist/x' })})`
+    } else if (scenario === 'cookie-first' || scenario === 'cookie-second') {
+      const message = body({ videoId: video, manifestUrl: manifest })
+      const which = scenario === 'cookie-first' ? 'first' : 'second'
+      script = `fetch('/cookie-check?case=${which}').then(()=>window.webkit.messageHandlers.mactubeHls.postMessage(${message})).catch(()=>{})`
     } else if (scenario === 'restricted') {
       const message = body({ videoId: video, manifestUrl: manifest })
       script = `fetch('/allowed-hit').catch(()=>{});fetch(${JSON.stringify(blocked)}).catch(()=>{});fetch('/redirect').catch(()=>{});try{navigator.sendBeacon(${JSON.stringify(blocked)},'synthetic')}catch(e){};try{new WebSocket(${JSON.stringify(blocked.replace('http:', 'ws:'))})}catch(e){};let image=new Image();image.src=${JSON.stringify(blocked)};document.body.appendChild(image);let child=document.createElement('iframe');child.src=${JSON.stringify(blocked)};document.body.appendChild(child);setTimeout(()=>window.webkit.messageHandlers.mactubeHls.postMessage(${message}),1000)`
@@ -68,7 +81,8 @@ app.whenReady().then(async () => {
       const frame = `<script>window.webkit.messageHandlers.mactubeHls.postMessage(${message});fetch('/child-hit').catch(()=>{})</script>`
       script = `let f=document.createElement('iframe');f.srcdoc=${JSON.stringify(frame).replaceAll('<', '\\u003c')};document.body.appendChild(f)`
     }
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+      ...(scenario === 'cookie-first' ? { 'Set-Cookie': 'fixture_marker=synthetic; Path=/; HttpOnly; SameSite=Lax' } : {}) })
     res.end(`<!doctype html><html><body><script>${script}</script></body></html>`)
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -100,6 +114,12 @@ app.whenReady().then(async () => {
     assert.equal(deniedRequests, 0, 'restricted fixture blocks other ports and redirects')
     native.stop()
   }
+  native.start(id, fixture('cookie-first'), true)
+  await found(manifest); native.stop()
+  native.start(id, fixture('cookie-second'), true)
+  await found(manifest); native.stop()
+  assert.deepEqual(cookieSeen, { firstPage: false, firstFetch: true, secondPage: false, secondFetch: false },
+    'cookies from an extraction do not carry into the next ephemeral store')
   // Cancellation during rule compilation must not load or overwrite a newer page.
   native.start(id, fixture('restricted'), true)
   native.stop()

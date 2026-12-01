@@ -49,7 +49,7 @@ static bool validManifest(NSString *value) {
 
 @implementation MacTubeWebKitProbe
 - (instancetype)init {
-  if ((self = [super init])) { _status = @"idle"; _store = [WKWebsiteDataStore nonPersistentDataStore]; }
+  if ((self = [super init])) { _status = @"idle"; }
   return self;
 }
 - (BOOL)validPage:(NSURL *)url {
@@ -69,6 +69,7 @@ static bool validManifest(NSString *value) {
   [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"mactubeHls"];
   self.webView.navigationDelegate = nil;
   self.webView = nil;
+  self.store = nil; // Drop the per-extraction, non-persistent website store.
   WKContentRuleListStore *ruleStore = self.fixtureRuleStore;
   NSURL *ruleDirectory = self.fixtureRuleDirectory;
   NSString *ruleIdentifier = self.fixtureRuleIdentifier;
@@ -93,6 +94,8 @@ static bool validManifest(NSString *value) {
   self.videoId = videoId;
   self.port = parts.port.integerValue;
   if (![self validPage:parts.URL]) { [self stop]; return NO; }
+  self.store = [WKWebsiteDataStore nonPersistentDataStore];
+  if (!self.store) { [self stop]; return NO; }
   self.status = @"waiting";
   WKUserContentController *controller = [[WKUserContentController alloc] init];
   [controller addScriptMessageHandler:self name:@"mactubeHls"];
