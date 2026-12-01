@@ -14,6 +14,7 @@ const watchdog = setTimeout(() => { console.error('WebKit fixture timed out'); a
 let server, sentinel
 let subframeRequests = 0, slowRequests = 0, slowResponses = 0, allowedRequests = 0, redirectRequests = 0, deniedRequests = 0
 const cookieSeen = { firstPage: false, firstFetch: false, secondPage: false, secondFetch: false }
+let scenarioUnderTest = 'setup'
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function waitUntil(predicate) {
   for (let i = 0; i < 50; i++) { if (predicate()) return; await wait(50) }
@@ -87,7 +88,10 @@ app.whenReady().then(async () => {
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
-  const fixture = (scenario, video = id) => `http://127.0.0.1:${port}/watch?v=${video}&scenario=${scenario}`
+  const fixture = (scenario, video = id) => {
+    scenarioUnderTest = scenario
+    return `http://127.0.0.1:${port}/watch?v=${video}&scenario=${scenario}`
+  }
   assert.throws(() => native.start(id, 'https://www.youtube.com/watch?v=abcdefghijk'), /Invalid offline fixture/)
   assert.throws(() => native.start('bad', fixture('fetch')), /Invalid offline fixture/)
   assert.throws(() => native.start(id, fixture('fetch', other)), /Invalid offline fixture/)
@@ -144,7 +148,7 @@ app.whenReady().then(async () => {
   app.exit(0)
 }).catch(error => {
   // All fixture values are synthetic. Do not print real page/network payloads.
-  console.error(`WebKit fixture failed: ${String(error.message).replace(/\s+/g, ' ')}; allowed=${allowedRequests}; redirects=${redirectRequests}; denied=${deniedRequests}; status=${native.snapshot().status}`)
+  console.error(`WebKit fixture failed: ${String(error.message).replace(/\s+/g, ' ')}; scenario=${scenarioUnderTest}; cookies=${JSON.stringify(cookieSeen)}; allowed=${allowedRequests}; redirects=${redirectRequests}; denied=${deniedRequests}; status=${native.snapshot().status}`)
   try { native.stop(); server?.close(); sentinel?.close() } catch {}
   clearTimeout(watchdog); app.exit(1)
 })
