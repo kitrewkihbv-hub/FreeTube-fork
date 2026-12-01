@@ -1,0 +1,46 @@
+# Fast, offline-only WKWebView + AVPlayer HLS fixture test. No release or credentials.
+name: Mac HLS Fixture Probe
+on:
+  push:
+    branches: [arena/64591193-freetube-with-account]
+    paths:
+      - .github/workflows/mac-hls-fixture.yml
+      - src/native/mactube-hls-fixture-proxy.h
+      - src/native/mactube-player.mm
+      - src/native/mactube-webkit-probe.mm
+      - src/native/webkit-hls-interceptor.h
+      - tests/native-mac-player/electron-webkit-hls-probe.cjs
+permissions: {}
+jobs:
+  fixture:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Install pinned Electron in temporary directory
+        run: npm install --prefix "$RUNNER_TEMP/hls-probe" --no-save --no-audit --no-fund electron@45.3.3
+      - name: Compile and exercise fixture-only native addons
+        run: |
+          set -euo pipefail
+          headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
+          mkdir -p "$RUNNER_TEMP/hls-probe/native"
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_webkit_probe -DMACTUBE_WEBKIT_TEST=1 \
+            -I"$headers" -framework AppKit -framework WebKit src/native/mactube-webkit-probe.mm -o "$RUNNER_TEMP/hls-probe/native/webkit.node"
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_NATIVE_TEST=1 -DMACTUBE_HLS_PROXY_TEST=1 \
+            -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
+            src/native/mactube-player.mm -o "$RUNNER_TEMP/hls-probe/native/player.node"
+          if NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_WEBKIT_PROBE="$RUNNER_TEMP/hls-probe/native/webkit.node" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
+            "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-webkit-hls-probe.cjs > "$RUNNER_TEMP/hls-probe/output.log" 2>&1; then
+            cat "$RUNNER_TEMP/hls-probe/output.log"
+          else
+            cat "$RUNNER_TEMP/hls-probe/output.log"
+            detail=$(grep -aE '^WebKit to AVPlayer fixture (failed|timed out)' "$RUNNER_TEMP/hls-probe/output.log" | tail -1 || true)
+            echo "::error::${detail:-WebKit HLS fixture failed without diagnostic}"
+            exit 1
+          fi

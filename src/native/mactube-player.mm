@@ -155,6 +155,24 @@ static bool fixtureN(NSString *value) {
   NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
   return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
+static napi_value fixturePlayerErrors(napi_env env, napi_callback_info) {
+  if (!mainThread(env)) return nullptr;
+  if (!player) return fail(env, "Native player not attached");
+  napi_value result; napi_create_array(env, &result);
+  NSError *error = player.currentItem.error;
+  NSArray<NSString *> *allowed = @[ @"AVFoundationErrorDomain", @"NSOSStatusErrorDomain", @"NSURLErrorDomain", @"CoreMediaErrorDomain" ];
+  for (uint32_t i = 0; i < 4 && error; i++) {
+    napi_value entry, domain, code; napi_create_object(env, &entry);
+    NSString *safeDomain = [allowed containsObject:error.domain] ? error.domain : @"other";
+    napi_create_string_utf8(env, safeDomain.UTF8String, NAPI_AUTO_LENGTH, &domain);
+    napi_create_int64(env, error.code, &code);
+    napi_set_named_property(env, entry, "domain", domain); napi_set_named_property(env, entry, "code", code);
+    napi_set_element(env, result, i, entry);
+    id underlying = error.userInfo[NSUnderlyingErrorKey];
+    error = [underlying isKindOfClass:[NSError class]] ? underlying : nil;
+  }
+  return result;
+}
 static napi_value fixtureProxyStats(napi_env env, napi_callback_info) {
   if (!mainThread(env)) return nullptr;
   if (!fixtureProxy) return fail(env, "Fixture proxy not active");
@@ -327,6 +345,7 @@ static napi_value init(napi_env env, napi_value exports) {
 #if defined(MACTUBE_HLS_PROXY_TEST)
     { "loadFixtureProxy", nullptr, loadFixtureProxy, nullptr, nullptr, nullptr, napi_default, nullptr },
     { "fixtureProxyStats", nullptr, fixtureProxyStats, nullptr, nullptr, nullptr, napi_default, nullptr },
+    { "fixturePlayerErrors", nullptr, fixturePlayerErrors, nullptr, nullptr, nullptr, napi_default, nullptr },
 #endif
 #endif
     { "loadHls", nullptr, loadHls, nullptr, nullptr, nullptr, napi_default, nullptr },

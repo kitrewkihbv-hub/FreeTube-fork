@@ -121,7 +121,7 @@ app.whenReady().then(async () => {
   app.exit(0)
 }).catch(error => {
   let diagnostic = {}
-  try { diagnostic = { player: native.snapshot(), proxy: native.fixtureProxyStats(), requests: fixtureCounts() } } catch {}
+  try { diagnostic = { player: native.snapshot(), errors: native.fixturePlayerErrors(), proxy: native.fixtureProxyStats(), requests: fixtureCounts() } } catch {}
   console.error(`WebKit to AVPlayer fixture failed: ${error.message}; fixture-diagnostic=${JSON.stringify(diagnostic)}`)
   try { webkit.stop(); native.destroy(); server?.close(); sentinel?.close(); win?.destroy() } catch {}
   clearTimeout(watchdog); app.exit(1)
