@@ -11,6 +11,8 @@ on:
       - tests/native-embed-broker-experiment.cjs
       - src/main/nativeSingleSourceSession.cjs
       - src/main/nativeYoutubeEmbedExperiment.cjs
+      - src/main/nativeEmbedWrapperExperiment.cjs
+      - tests/native-embed-wrapper-experiment.cjs
       - tests/native-youtube-embed-experiment.cjs
       - src/renderer/components/FtNativeMacEmbedPlayer/**
       - _scripts/native-embed-fixture.config.cjs
@@ -42,6 +44,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/embed-probe/native"
           node tests/native-embed-fixture-contract.cjs
           node tests/native-embed-broker-experiment.cjs
+          node tests/native-embed-wrapper-experiment.cjs
           node tests/native-youtube-embed-experiment.cjs
           NODE_PATH="$RUNNER_TEMP/embed-probe/node_modules" EMBED_NODE_MODULES="$RUNNER_TEMP/embed-probe/node_modules" \
             "$RUNNER_TEMP/embed-probe/node_modules/.bin/webpack" --config _scripts/native-embed-fixture.config.cjs
