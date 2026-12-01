@@ -39,14 +39,14 @@ async function test() {
   assert.equal(body.videoId, id); assert.equal(body.context.client.clientName, 'iOS')
   assert.equal(body.context.client.clientVersion, IOS_VERSION); assert.equal(body.context.client.osVersion, '15.6.1')
   assert.equal(body.serviceIntegrityDimensions, undefined)
-  for (const value of [
-    { ...playable, playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'SECRET URL OR TOKEN' } },
-    { ...playable, videoDetails: { videoId: 'other' } },
-    { ...playable, streamingData: { hlsManifestUrl: 'https://attacker.invalid/stream' } },
-    { ...playable, streamingData: { adaptiveFormats: [{ url }] } }
+  for (const [value, code] of [
+    [{ ...playable, playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'SECRET URL OR TOKEN' } }, 'playability-not-ok'],
+    [{ ...playable, videoDetails: { videoId: 'other' } }, 'video-mismatch'],
+    [{ ...playable, streamingData: { hlsManifestUrl: 'https://attacker.invalid/stream' } }, 'hls-untrusted'],
+    [{ ...playable, streamingData: { adaptiveFormats: [{ url }] } }, 'hls-missing']
   ]) {
     requests = []
-    await assert.rejects(resolveNativeIosHls(id, { fetch: async (...args) => { requests.push(args); return response(value) } }), error => error.code === 'unavailable' && !error.message.includes('SECRET'))
+    await assert.rejects(resolveNativeIosHls(id, { fetch: async (...args) => { requests.push(args); return response(value) } }), error => error.code === code && !error.message.includes('SECRET'))
     assert.equal(requests.length, 1, 'unavailable does not cycle sources')
   }
   await assert.rejects(resolveNativeIosHls('bad', { fetch: async () => { throw Error('should not send') } }), error => error.code === 'invalid-video')

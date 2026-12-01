@@ -614,9 +614,16 @@ export default defineComponent({
       this.updateTitle()
     },
 
-    onNativePlayerError() {
+    onNativePlayerError(code) {
       if (!this.nativePlaybackExperimental) return
-      this.errorMessage = this.t('Video.Native experiment unavailable')
+      // Only fixed categories may reach the UI, never an upstream message or URL.
+      const safeCodes = [
+        'attach-failed', 'resolver-failed', 'request-failed', 'timeout', 'invalid-response',
+        'response-too-large', 'playability-not-ok', 'video-mismatch', 'hls-missing',
+        'hls-untrusted', 'load-failed', 'snapshot-failed', 'item-failed', 'ready-timeout'
+      ]
+      const suffix = safeCodes.includes(code) ? ` (${code})` : ''
+      this.errorMessage = this.t('Video.Native experiment unavailable') + suffix
       this.videoPlayerLoaded = false
       this.musicPlaying = false
     },

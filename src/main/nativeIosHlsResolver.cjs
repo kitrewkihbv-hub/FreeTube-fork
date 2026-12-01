@@ -104,14 +104,18 @@ async function resolveNativeIosHls(videoId, { fetch: request, osVersion = '14.0.
         throw resolverError('invalid-response')
       }
       if (abort.signal.aborted) throw resolverError('cancelled')
-      if (data?.playabilityStatus?.status !== 'OK' || data?.videoDetails?.videoId !== videoId ||
-          !isTrustedHlsUrl(data?.streamingData?.hlsManifestUrl)) throw resolverError('unavailable')
-      return { manifestUrl: data.streamingData.hlsManifestUrl, metadata: extractPublicMetadata(data) }
+      // Fixed categories only: never propagate the server's reason, response or URL.
+      if (data?.playabilityStatus?.status !== 'OK') throw resolverError('playability-not-ok')
+      if (data?.videoDetails?.videoId !== videoId) throw resolverError('video-mismatch')
+      const manifest = data?.streamingData?.hlsManifestUrl
+      if (typeof manifest !== 'string' || !manifest) throw resolverError('hls-missing')
+      if (!isTrustedHlsUrl(manifest)) throw resolverError('hls-untrusted')
+      return { manifestUrl: manifest, metadata: extractPublicMetadata(data) }
     })()
     return await Promise.race([operation, interrupted])
   } catch (error) {
     // Raw fetch/parse errors can include signed URLs or other sensitive data.
-    if (['invalid-response', 'response-too-large', 'unavailable', 'request-failed', 'cancelled', 'timeout'].includes(error?.code)) throw error
+    if (['invalid-response', 'response-too-large', 'playability-not-ok', 'video-mismatch', 'hls-missing', 'hls-untrusted', 'request-failed', 'cancelled', 'timeout'].includes(error?.code)) throw error
     throw resolverError('request-failed')
   } finally {
     clearTimeout(timer)

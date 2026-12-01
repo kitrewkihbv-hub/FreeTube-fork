@@ -36,6 +36,10 @@ async function run() {
   assert.deepEqual(broker.control(event, 'play'), { status: 'ok' })
   assert.deepEqual(broker.stop(event), { status: 'stopped' })
   assert.deepEqual(calls, ['attach', 'frame', 'load', 'play', 'destroy'])
+  const missing = createNativePlaybackRuntime({ native, isAppUrl: url => url === 'app://bundle/index.html', windowForSender: () => win,
+    fetch: async () => new Response(JSON.stringify({ playabilityStatus: { status: 'OK' }, videoDetails: { videoId: id }, streamingData: {} }))
+  })
+  assert.deepEqual(await missing.start(event, id, frame), { status: 'unavailable', code: 'hls-missing' }, 'safe failure survives runtime and broker')
   console.log('Single-request native runtime wiring passed with synthetic dependencies (offline)')
 }
 run().catch(error => { console.error(error); process.exitCode = 1 })

@@ -109,10 +109,10 @@ async function stop() {
   if (!stopPromise) stopPromise = window.ftElectron.stopNativePlayer().catch(() => {})
   await stopPromise
 }
-async function fail() {
+async function fail(code) {
   if (!active) return
   await stop()
-  emit('error')
+  emit('error', code)
 }
 function formattedTime(value) {
   const seconds = Math.max(0, Math.floor(value || 0))
@@ -127,10 +127,9 @@ async function poll() {
   try {
     const result = await window.ftElectron.getNativePlayerSnapshot()
     if (!active) return
-    if (result.status !== 'ok' || result.state.itemStatus === 2 || (!hasLoaded.value && Date.now() - startedAt > 15000)) {
-      await fail()
-      return
-    }
+    if (result.status !== 'ok') { await fail('snapshot-failed'); return }
+    if (result.state.itemStatus === 2) { await fail('item-failed'); return }
+    if (!hasLoaded.value && Date.now() - startedAt > 15000) { await fail('ready-timeout'); return }
     const state = result.state
     currentTime.value = state.seconds
     duration.value = state.duration
@@ -209,7 +208,7 @@ onMounted(async () => {
   try {
     const result = await window.ftElectron.startNativePlayer(props.videoId, rect())
     if (!active) return
-    if (result.status !== 'source-set') { await fail(); return }
+    if (result.status !== 'source-set') { await fail(result.code); return }
     emit('metadata', result.metadata)
     const sound = initialSound()
     const volumeResult = await window.ftElectron.controlNativePlayer('volume', sound.volume)

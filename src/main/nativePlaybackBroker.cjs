@@ -2,7 +2,7 @@
 // Owns one native view for the lifetime of one trusted top-level app document.
 // Renderer messages may contain a video ID and geometry, never a native pointer
 // or media URL. The Electron wiring must supply isAppUrl and windowForSender.
-const { validFrame } = require('./nativeSingleSourceSession.cjs')
+const { validFrame, isFailureCode } = require('./nativeSingleSourceSession.cjs')
 
 function createNativePlaybackBroker({ session, adapter, isAppUrl, windowForSender }) {
   let owner = null
@@ -59,7 +59,7 @@ function createNativePlaybackBroker({ session, adapter, isAppUrl, windowForSende
       if (owner !== current || sequence !== generation) return { status: 'cancelled' }
       if (result?.status !== 'source-set') {
         release(current)
-        return { status: 'unavailable' }
+        return isFailureCode(result?.code) ? { status: 'unavailable', code: result.code } : { status: 'unavailable' }
       }
       current.sourceSet = true
       if (!result.metadata) return { status: 'source-set' }

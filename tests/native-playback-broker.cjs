@@ -85,6 +85,10 @@ async function run() {
   assert.deepEqual(await previous, { status: 'cancelled' }, 'stale result cannot disturb a new owner')
   assert.deepEqual(broker.stop(b.event), { status: 'stopped' })
 
+  pending = () => ({ status: 'unavailable', code: 'hls-missing', secret: 'https://secret.invalid' })
+  assert.deepEqual(await start(a.event), { status: 'unavailable', code: 'hls-missing' })
+  pending = () => ({ status: 'unavailable', code: 'https://secret.invalid' })
+  assert.deepEqual(await start(a.event), { status: 'unavailable' }, 'unknown codes are not passed through')
   pending = () => { throw Error('secret stream URL') }
   assert.deepEqual(await start(a.event), { status: 'unavailable' }, 'exceptions are sanitized')
   pending = null

@@ -34,6 +34,15 @@ async function run() {
   }
   assert.ok((await exercise('off')).calls.includes('local'))
   assert.ok((await exercise('off', 'invidious')).calls.includes('invidious'))
+  const errorStart = watch.indexOf('    onNativePlayerError(code) {')
+  const errorEnd = watch.indexOf('\n    setViewingModeOnFirstLoad:', errorStart)
+  assert.ok(errorStart >= 0 && errorEnd > errorStart)
+  const onError = new Function(`return ({${watch.slice(errorStart, errorEnd)}}).onNativePlayerError`)()
+  const errorContext = { nativePlaybackExperimental: true, t: key => key }
+  onError.call(errorContext, 'hls-missing')
+  assert.equal(errorContext.errorMessage, 'Video.Native experiment unavailable (hls-missing)')
+  onError.call(errorContext, 'https://secret.invalid')
+  assert.equal(errorContext.errorMessage, 'Video.Native experiment unavailable', 'unknown codes cannot leak into UI')
   assert.match(template, /nativePlaybackExperimental && !isLoading && !errorMessage/)
   assert.match(template, /!nativePlaybackExperimental && !isLoading/)
   console.log('Native watch experiment selection and no-cycling checks passed offline')

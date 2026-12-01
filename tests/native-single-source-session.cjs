@@ -26,12 +26,20 @@ async function run() {
 
   events = []
   const failed = createNativeSingleSourceSession({ adapter, resolve: async () => { events.push('resolve'); throw Error('https://secret.invalid') } })
-  assert.deepEqual(await failed.start(id, handle, frame), { status: 'unavailable' })
+  assert.deepEqual(await failed.start(id, handle, frame), { status: 'unavailable', code: 'resolver-failed' })
   assert.deepEqual(events, ['attach', 'resolve', 'destroy'], 'failure does not scan or leak error')
   events = []
   const malicious = createNativeSingleSourceSession({ adapter, resolve: async () => ({ manifestUrl: 'https://attacker.invalid/stream' }) })
-  assert.deepEqual(await malicious.start(id, handle, frame), { status: 'unavailable' })
+  assert.deepEqual(await malicious.start(id, handle, frame), { status: 'unavailable', code: 'hls-untrusted' })
   assert.deepEqual(events, ['attach', 'destroy'])
+  const knownError = createNativeSingleSourceSession({ adapter, resolve: async () => { const error = Error('secret'); error.code = 'hls-missing'; throw error } })
+  assert.deepEqual(await knownError.start(id, handle, frame), { status: 'unavailable', code: 'hls-missing' })
+  const unknownError = createNativeSingleSourceSession({ adapter, resolve: async () => { const error = Error('secret'); error.code = 'https://secret.invalid'; throw error } })
+  assert.deepEqual(await unknownError.start(id, handle, frame), { status: 'unavailable', code: 'resolver-failed' })
+  const attachError = createNativeSingleSourceSession({ adapter: { ...adapter, attach: () => false }, resolve: async () => { throw Error('not reached') } })
+  assert.deepEqual(await attachError.start(id, handle, frame), { status: 'unavailable', code: 'attach-failed' })
+  const loadError = createNativeSingleSourceSession({ adapter: { ...adapter, load: () => { throw Error('secret') } }, resolve: async () => ({ manifestUrl: url }) })
+  assert.deepEqual(await loadError.start(id, handle, frame), { status: 'unavailable', code: 'load-failed' })
 
   events = []
   let finish, signal
