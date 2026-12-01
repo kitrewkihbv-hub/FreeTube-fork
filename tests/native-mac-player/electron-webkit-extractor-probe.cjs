@@ -103,7 +103,8 @@ app.whenReady().then(async () => {
   }
   for (const scenario of ['wrong', 'untrusted', 'subframe']) {
     native.start(id, fixture(scenario))
-    await wait(500)
+    if (scenario === 'subframe') await waitUntil(() => subframeRequests > 0)
+    else await wait(500)
     assert.deepEqual(native.snapshot(), { status: 'waiting' }, `${scenario} must not complete extraction`)
     if (scenario === 'subframe') assert.equal(subframeRequests, 1, 'the subframe actually executed')
     native.stop()
