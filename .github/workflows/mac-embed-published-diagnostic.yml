@@ -1,4 +1,4 @@
-# Exercise the already published x64 test app, without loading a video.
+# Exercise the already published x64 app with a loopback-blocked synthetic ID.
 name: Mac Published Embed Diagnostic
 on:
   workflow_dispatch:
@@ -35,4 +35,6 @@ jobs:
           set -euo pipefail
           app="$RUNNER_TEMP/published-embed/MacTube Embed Test.app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          node tests/native-mac-player/packaged-embed-smoke.cjs "$app/Contents/MacOS/$executable"
+          printf '\n127.0.0.1 www.youtube.com\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          PACKAGED_EMBED_OFFLINE=1 node tests/native-mac-player/packaged-embed-smoke.cjs "$app/Contents/MacOS/$executable"

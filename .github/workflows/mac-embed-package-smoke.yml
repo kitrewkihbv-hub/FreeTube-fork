@@ -71,4 +71,6 @@ jobs:
           set -euo pipefail
           app="$RUNNER_TEMP/embed-package/x64/MacTube Embed Test.app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          node tests/native-mac-player/packaged-embed-smoke.cjs "$app/Contents/MacOS/$executable"
+          printf '\n127.0.0.1 www.youtube.com\n' | sudo tee -a /etc/hosts >/dev/null
+          sudo dscacheutil -flushcache
+          PACKAGED_EMBED_OFFLINE=1 node tests/native-mac-player/packaged-embed-smoke.cjs "$app/Contents/MacOS/$executable"

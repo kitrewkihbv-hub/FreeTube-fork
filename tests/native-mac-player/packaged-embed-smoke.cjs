@@ -1,12 +1,14 @@
 // Exercise the actual packaged Electron app and its trusted preload/IPC in a
-// clean CI profile. This test does not request a valid video or open WebKit.
-// A fixed invalid video ID checks the broker without contacting YouTube.
+// clean CI profile. CI maps www.youtube.com to loopback before this runs.
+// The fixed synthetic video ID cannot reach YouTube; no account is loaded.
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const { mkdirSync } = require('node:fs')
+const dns = require('node:dns/promises')
 const assert = require('node:assert/strict')
 const app = process.argv[2]
 if (!app) throw new Error('Pass the packaged app executable')
+if (process.env.PACKAGED_EMBED_OFFLINE !== '1') throw new Error('Loopback DNS guard is required')
 const port = 19227
 mkdirSync(path.join(process.env.RUNNER_TEMP, 'packaged-embed-home'), { recursive: true })
 const child = spawn(app, [
@@ -75,8 +77,28 @@ async function run() {
   }
   const result = await evaluate("window.ftElectron.startNativeEmbed('invalid', {x: 10, y: 10, width: 320, height: 180}, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
   assert.equal(result?.status, 'invalid-input', 'Packaged IPC reaches the guarded embed broker')
+  const resolved = await dns.lookup('www.youtube.com', { all: true })
+  if (!resolved.length || resolved.some(result => !['127.0.0.1', '::1'].includes(result.address))) throw Error('Synthetic embed DNS guard failed')
+  const start = await evaluate("window.ftElectron.startNativeEmbed('abcdefghijk', {x: 10, y: 10, width: 320, height: 180}, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')")
+  if (start?.status !== 'source-set') {
+    const status = ['unavailable', 'denied', 'invalid-input', 'busy', 'cancelled'].includes(start?.status) ? start.status : 'unexpected'
+    throw Error(`Packaged embed start: ${status}`)
+  }
+  let snapshot
+  const loadDeadline = Date.now() + 20000
+  do {
+    snapshot = await evaluate("window.ftElectron.getNativeEmbedSnapshot('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')")
+    if (snapshot?.status !== 'ok' || ['loaded', 'failed'].includes(snapshot.phase)) break
+    await wait(300)
+  } while (Date.now() < loadDeadline)
+  const stopped = await evaluate("window.ftElectron.stopNativeEmbed('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')")
+  assert.equal(stopped?.status, 'stopped', 'Packaged embed tears down')
+  if (snapshot?.status !== 'ok' || snapshot.phase !== 'loaded') {
+    const phase = ['preparing', 'loading', 'failed'].includes(snapshot?.phase) ? snapshot.phase : 'unexpected'
+    throw Error(`Packaged embed wrapper: ${phase}`)
+  }
   socket.close()
-  console.log('Packaged app preload, availability and guarded embed IPC passed')
+  console.log('Packaged preload, guarded IPC, local wrapper and native WebKit teardown passed')
 }
 const timer = setTimeout(() => { console.error('::error::Packaged app smoke timed out'); child.kill('SIGTERM'); process.exit(1) }, 90000)
 run().then(() => { clearTimeout(timer); child.kill('SIGTERM') }).catch(error => {
