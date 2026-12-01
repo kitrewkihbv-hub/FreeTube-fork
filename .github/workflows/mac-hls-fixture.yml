@@ -13,6 +13,9 @@ on:
       - src/main/nativeHlsSolverSandbox.cjs
       - src/main/nativeLoopbackHlsProxy.cjs
       - src/main/nativeWebHlsResolver.cjs
+      - src/main/nativeWebHlsFixtureSession.cjs
+      - tests/native-web-hls-fixture-session.cjs
+      - tests/native-web-hls-resolver.cjs
       - tests/native-loopback-hls-proxy.cjs
       - tests/native-mac-player/electron-loopback-hls-probe.cjs
       - tests/native-mac-player/electron-webkit-hls-probe.cjs
@@ -52,6 +55,8 @@ jobs:
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             src/native/mactube-player.mm -o "$RUNNER_TEMP/hls-probe/native/player.node"
           node tests/native-loopback-hls-proxy.cjs
+          node tests/native-web-hls-fixture-session.cjs
+          node tests/native-web-hls-resolver.cjs
           if NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
             "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-loopback-hls-probe.cjs > "$RUNNER_TEMP/hls-probe/loopback.log" 2>&1; then
             cat "$RUNNER_TEMP/hls-probe/loopback.log"
