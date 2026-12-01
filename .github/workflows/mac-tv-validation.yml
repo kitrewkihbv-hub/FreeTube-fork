@@ -43,7 +43,7 @@ jobs:
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             tests/native-mac-player/native-player-probe.mm -o .cache/native-player-probe/player.node
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
-      - name: Probe partial WKWebView interceptor with offline loopback fixtures
+      - name: Probe partial WKWebView interceptor, isolation and timeout with offline fixtures
         run: |
           set -euo pipefail
           headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")

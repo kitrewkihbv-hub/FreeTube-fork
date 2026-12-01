@@ -12,8 +12,12 @@ const payload = (videoId, url = manifest) => ({ videoDetails: { videoId }, strea
 const body = obj => JSON.stringify(obj).replaceAll('<', '\\u003c')
 const watchdog = setTimeout(() => { console.error('WebKit fixture timed out'); app.exit(1) }, 45000)
 let server
-let subframeRequests = 0
+let subframeRequests = 0, slowRequests = 0, slowResponses = 0
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
+async function waitUntil(predicate) {
+  for (let i = 0; i < 50; i++) { if (predicate()) return; await wait(50) }
+  throw Error('A fixture request did not start')
+}
 async function found(expected) {
   for (let i = 0; i < 100; i++) {
     const result = native.snapshot()
@@ -32,7 +36,7 @@ app.whenReady().then(async () => {
       const video = u.searchParams.get('v')
       const response = scenario === 'wrong' ? payload(other) : payload(video, scenario === 'second' ? manifest2 : manifest)
       const send = () => { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(response)) }
-      if (scenario === 'slow') setTimeout(send, 800); else send()
+      if (scenario === 'slow') { slowRequests++; setTimeout(() => { slowResponses++; send() }, 800) } else send()
       return
     }
     if (u.pathname === '/child-hit') { subframeRequests++; res.writeHead(204); res.end(); return }
@@ -77,11 +81,16 @@ app.whenReady().then(async () => {
     if (scenario === 'subframe') assert.equal(subframeRequests, 1, 'the subframe actually executed')
     native.stop()
   }
+  native.start(id, fixture('none'))
+  for (let i = 0; i < 100 && native.snapshot().status === 'waiting'; i++) await wait(100)
+  assert.deepEqual(native.snapshot(), { status: 'timeout' }, 'silent fixture times out without another source')
+  native.stop()
   native.start(id, fixture('slow'))
-  await wait(100)
+  await waitUntil(() => slowRequests === 1)
   native.start(other, fixture('second', other))
   await found(manifest2)
-  await wait(1000)
+  await waitUntil(() => slowResponses === 1)
+  await wait(150)
   assert.deepEqual(native.snapshot(), { status: 'found', manifestUrl: manifest2 }, 'old response cannot overwrite newer extraction')
   native.stop(); server.close(); clearTimeout(watchdog)
   console.log('Offline WKWebView fixture: fetch, XHR, initial response, origin/video checks and cancellation passed')
