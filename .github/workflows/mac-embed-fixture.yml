@@ -7,6 +7,8 @@ on:
       - .github/workflows/mac-embed-fixture.yml
       - src/native/mactube-embed-fixture.mm
       - src/native/mactube-embed-experiment.mm
+      - _scripts/build-native-mac-embed.cjs
+      - _scripts/native-embed-experiment-marker.txt
       - tests/native-mac-player/electron-embed-experiment-probe.cjs
       - src/main/nativePlaybackBroker.cjs
       - src/main/nativeEmbedBrokerExperiment.cjs
@@ -15,6 +17,8 @@ on:
       - src/main/nativeYoutubeEmbedExperiment.cjs
       - src/main/nativeEmbedWrapperExperiment.cjs
       - src/main/nativeEmbedSessionExperiment.cjs
+      - src/main/nativeEmbedRuntimeExperiment.cjs
+      - tests/native-embed-runtime-experiment.cjs
       - src/main/nativeEmbedNetworkPolicyExperiment.cjs
       - tests/native-embed-network-policy-experiment.cjs
       - tests/native-embed-session-experiment.cjs
@@ -50,6 +54,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/embed-probe/native"
           node tests/native-embed-fixture-contract.cjs
           node tests/native-embed-broker-experiment.cjs
+          node tests/native-embed-runtime-experiment.cjs
           node tests/native-embed-session-experiment.cjs
           node tests/native-embed-network-policy-experiment.cjs
           node tests/native-embed-wrapper-experiment.cjs
@@ -60,10 +65,11 @@ jobs:
             -I"$headers" -framework AppKit -framework WebKit src/native/mactube-embed-fixture.mm -o "$RUNNER_TEMP/embed-probe/native/embed.node"
           NODE_PATH="$RUNNER_TEMP/embed-probe/node_modules" NATIVE_EMBED_PROBE="$RUNNER_TEMP/embed-probe/native/embed.node" \
             "$RUNNER_TEMP/embed-probe/node_modules/.bin/electron" tests/native-mac-player/electron-embed-fixture-probe.cjs
-          # Compile experimental addon separately, with and without the strictly
-          # loopback-only test override; neither is packaged or published.
-          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_embed_experiment -DMACTUBE_EMBED_EXPERIMENT=1 \
-            -I"$headers" -framework AppKit -framework WebKit src/native/mactube-embed-experiment.mm -o "$RUNNER_TEMP/embed-probe/native/experiment-release.node"
+          # Compile via the actual test-app build script for both architectures;
+          # these are not packaged or published by this fixture workflow.
+          MACTUBE_EMBED_TEST_BUILD=1 node _scripts/build-native-mac-embed.cjs x64
+          MACTUBE_EMBED_TEST_BUILD=1 node _scripts/build-native-mac-embed.cjs arm64
+          cp build/native/x64/embed.node "$RUNNER_TEMP/embed-probe/native/experiment-release.node"
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_embed_experiment -DMACTUBE_EMBED_EXPERIMENT=1 -DMACTUBE_EMBED_LOCAL_TEST=1 \
             -I"$headers" -framework AppKit -framework WebKit src/native/mactube-embed-experiment.mm -o "$RUNNER_TEMP/embed-probe/native/experiment-fixture.node"
           NODE_PATH="$RUNNER_TEMP/embed-probe/node_modules" NATIVE_EMBED_EXPERIMENT_RELEASE="$RUNNER_TEMP/embed-probe/native/experiment-release.node" NATIVE_EMBED_EXPERIMENT="$RUNNER_TEMP/embed-probe/native/experiment-fixture.node" \

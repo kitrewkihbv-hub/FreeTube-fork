@@ -117,6 +117,11 @@
   BOOL allowed = action.targetFrame.isMainFrame ? [url.absoluteString isEqualToString:self.wrapper.absoluteString] : [self allowedSubframe:url];
   decisionHandler(allowed ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
+- (void)webView:(WKWebView *)webView decidePolicyForNavigationResponse:(WKNavigationResponse *)response decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+  NSURL *url = response.response.URL;
+  BOOL allowed = webView == self.view && (response.isForMainFrame ? [url.absoluteString isEqualToString:self.wrapper.absoluteString] : [self allowedSubframe:url]);
+  decisionHandler(allowed ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+}
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
   // This is only wrapper navigation, not evidence the embedded video played.
   if (webView == self.view && [self.status isEqualToString:@"loading"]) self.status = @"loaded";

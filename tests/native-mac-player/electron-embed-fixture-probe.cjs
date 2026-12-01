@@ -156,12 +156,15 @@ app.whenReady().then(async () => {
       }, stop() { embedWrapperStops++ } }
     }
   })
-  const embedBroker = createNativeEmbedBroker({ session: embedSession, adapter: native,
-    isAppUrl: url => url.startsWith('data:text/html,'), windowForSender: sender => BrowserWindow.fromWebContents(sender) })
+  const embedBroker = createNativeEmbedBroker({ session: embedSession, adapter: {
+    setFrame: (...args) => native.setFrame(...args),
+    snapshot: () => native.snapshot() === 'paused' ? 'loaded' : 'loading'
+  }, isAppUrl: url => url.startsWith('data:text/html,'), windowForSender: sender => BrowserWindow.fromWebContents(sender) })
   const embedLeases = []
   ipcMain.handle('native-test-embed-start', (event, id, frame, lease) => { embedLeases.push(lease); return embedBroker.start(event, id, frame, lease) })
   ipcMain.handle('native-test-embed-stop', (event, lease) => embedBroker.stop(event, lease))
   ipcMain.handle('native-test-embed-frame', (event, lease, frame) => embedBroker.frame(event, lease, frame))
+  ipcMain.handle('native-test-embed-snapshot', (event, lease) => embedBroker.snapshot(event, lease))
   const call = script => win.webContents.executeJavaScript(script)
   const rect = '{x:20,y:20,width:320,height:180}'
   assert.deepEqual(await call(`window.ftElectron.startNativePlayer('https://evil.invalid/', ${rect})`), { status: 'invalid-input' })

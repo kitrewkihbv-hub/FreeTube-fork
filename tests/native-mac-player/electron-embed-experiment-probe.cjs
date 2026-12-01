@@ -5,13 +5,15 @@ const http = require('node:http')
 const fs = require('node:fs')
 const path = require('node:path')
 const { randomBytes } = require('node:crypto')
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, ipcMain } = require('electron')
+const { createNativeEmbedBroker } = require('../../src/main/nativeEmbedBrokerExperiment.cjs')
 const { createEmbedNetworkRules } = require('../../src/main/nativeEmbedNetworkPolicyExperiment.cjs')
 const { createNativeEmbedSession } = require('../../src/main/nativeEmbedSessionExperiment.cjs')
 const native = require(path.resolve(process.env.NATIVE_EMBED_EXPERIMENT))
 const release = require(path.resolve(process.env.NATIVE_EMBED_EXPERIMENT_RELEASE))
 const bytes = fs.readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
 let wrapper, mediaServer, sentinel, win, wrappers = 0, embeds = 0, media = 0, played = 0, forbidden = 0
+let redirectEmbed = false
 const token = randomBytes(16).toString('hex')
 const watchdog = setTimeout(() => { console.error('Embed experiment timed out'); app.exit(1) }, 50000)
 app.on('window-all-closed', () => {})
@@ -25,7 +27,9 @@ app.whenReady().then(async () => {
   await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
   mediaServer = http.createServer((req, res) => {
     if (req.url === '/embed') {
-      embeds++; res.writeHead(200, { 'Content-Type': 'text/html' })
+      embeds++
+      if (redirectEmbed) { res.writeHead(302, { Location: `http://127.0.0.1:${sentinel.address().port}/redirected` }); res.end(); return }
+      res.writeHead(200, { 'Content-Type': 'text/html' })
       res.end(`<!doctype html><html><body style="margin:0"><video id="v" muted playsinline width="320" height="180" src="/media.mp4"></video><script>
         fetch('http://127.0.0.1:${sentinel.address().port}/blocked').catch(()=>{});
         const v=document.getElementById('v');let sent=false;
@@ -50,8 +54,11 @@ app.whenReady().then(async () => {
     res.end(`<!doctype html><iframe src="http://127.0.0.1:${mediaServer.address().port}/embed" style="border:0;width:320px;height:180px" allow="autoplay"></iframe>`)
   })
   await new Promise(resolve => wrapper.listen(0, '127.0.0.1', resolve))
-  win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
-  await win.loadURL('data:text/html,<html><body>Offline embed experiment</body></html>')
+  win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: {
+    sandbox: true, contextIsolation: true, nodeIntegration: false,
+    preload: path.join(__dirname, 'native-ui-smoke-preload.cjs')
+  } })
+  await win.loadURL('data:text/html,<html><body><div id="app"></div>Offline embed experiment</body></html>')
   assert.equal(release.attach(win.getNativeWindowHandle()), true)
   assert.throws(() => release.loadWrapper('https://www.youtube.com/', '[]'), /Invalid embed source/)
   assert.throws(() => release.loadWrapper(`http://127.0.0.1:${wrapper.address().port}/v1/${token}/index.html`, '[]', mediaServer.address().port), /Invalid embed source/)
@@ -80,6 +87,28 @@ app.whenReady().then(async () => {
   assert.equal(wrappers, 1); assert.equal(embeds, 1); assert(media > 0); assert.equal(forbidden, 0)
   assert(['loaded', 'loading'].includes(native.snapshot()), 'wrapper load is not a media-ready claim')
   session.stop(); assert.equal(native.snapshot(), 'idle'); assert.equal(wrapperStops, 1)
+  redirectEmbed = true
+  assert.deepEqual(await session.start('abcdefghijk', win.getNativeWindowHandle(), { x: 20, y: 20, width: 320, height: 180 }), { status: 'source-set' })
+  await waitFor(() => embeds === 2, 'redirect fixture')
+  await new Promise(resolve => setTimeout(resolve, 500))
+  assert.equal(forbidden, 0, 'navigation redirect cannot reach a different local origin')
+  assert.equal(played, 1, 'redirected iframe did not play')
+  session.stop(); assert.equal(native.snapshot(), 'idle'); assert.equal(wrapperStops, 2)
+  redirectEmbed = false
+  const broker = createNativeEmbedBroker({ session, adapter: native,
+    isAppUrl: url => url.startsWith('data:text/html,'), windowForSender: sender => BrowserWindow.fromWebContents(sender) })
+  ipcMain.handle('native-test-embed-start', (event, id, frame, lease) => broker.start(event, id, frame, lease))
+  ipcMain.handle('native-test-embed-stop', (event, lease) => broker.stop(event, lease))
+  ipcMain.handle('native-test-embed-frame', (event, lease, frame) => broker.frame(event, lease, frame))
+  ipcMain.handle('native-test-embed-snapshot', (event, lease) => broker.snapshot(event, lease))
+  const call = script => win.webContents.executeJavaScript(script)
+  await call(fs.readFileSync(path.resolve(__dirname, '../../.cache/native-embed-fixture/renderer.js'), 'utf8'))
+  await waitFor(() => played === 2, 'Vue-to-experimental-addon fixture')
+  assert.deepEqual(await call('window.nativeEmbedSmoke.events'), ['source-set'])
+  assert.equal(forbidden, 0)
+  await call('window.nativeEmbedSmoke.unmount()')
+  await waitFor(() => native.snapshot() === 'idle', 'Vue experimental addon cleanup')
+  assert.equal(wrapperStops, 3)
   wrapper.close(); mediaServer.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
   console.log('Offline experimental embed addon, single session, network rules and synthetic playback passed')
   app.exit(0)

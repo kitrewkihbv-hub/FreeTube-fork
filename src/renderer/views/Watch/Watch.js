@@ -6,6 +6,7 @@ import { Utils, YTNodes } from 'youtubei.js'
 import FtLoader from '../../components/FtLoader/FtLoader.vue'
 import FtShakaVideoPlayer from '../../components/FtShakaVideoPlayer/FtShakaVideoPlayer.vue'
 import FtNativeMacVideoPlayer from '../../components/FtNativeMacVideoPlayer/FtNativeMacVideoPlayer.vue'
+import FtNativeMacEmbedPlayer from '../../components/FtNativeMacEmbedPlayer/FtNativeMacEmbedPlayer.vue'
 import WatchVideoInfo from '../../components/WatchVideoInfo/WatchVideoInfo.vue'
 import WatchVideoChapters from '../../components/WatchVideoChapters/WatchVideoChapters.vue'
 import WatchVideoDescription from '../../components/WatchVideoDescription/WatchVideoDescription.vue'
@@ -76,6 +77,7 @@ export default defineComponent({
     'ft-loader': FtLoader,
     'ft-shaka-video-player': FtShakaVideoPlayer,
     'ft-native-mac-video-player': FtNativeMacVideoPlayer,
+    'ft-native-mac-embed-player': FtNativeMacEmbedPlayer,
     'watch-video-info': WatchVideoInfo,
     'watch-video-chapters': WatchVideoChapters,
     'watch-video-description': WatchVideoDescription,
@@ -116,6 +118,7 @@ export default defineComponent({
       startNextVideoInPip: false,
       isLoading: true,
       nativePlaybackExperimental: false,
+      nativeEmbedExperimental: false,
       nativeMetadataReady: false,
       watchLoadGeneration: 0,
       watchLoadingMessage: '',
@@ -504,6 +507,7 @@ export default defineComponent({
       this.smartNextStage = 0
       this.isLoading = true
       this.nativePlaybackExperimental = false
+      this.nativeEmbedExperimental = false
       this.nativeMetadataReady = false
       this.isFamilyFriendly = false
       this.isLive = false
@@ -580,13 +584,14 @@ export default defineComponent({
       let nativeMode = 'off'
       if (process.env.IS_ELECTRON) {
         try { nativeMode = await window.ftElectron.getNativePlayerMode() } catch { nativeMode = 'unavailable' }
-        if (!['off', 'available', 'unavailable'].includes(nativeMode)) nativeMode = 'unavailable'
+        if (!['off', 'available', 'embed', 'unavailable'].includes(nativeMode)) nativeMode = 'unavailable'
       }
       if (generation !== this.watchLoadGeneration || requestedVideoId !== this.videoId || this.$route.params.id !== requestedVideoId) return
-      if (nativeMode === 'available' || nativeMode === 'unavailable') {
+      if (nativeMode === 'available' || nativeMode === 'embed' || nativeMode === 'unavailable') {
         // Opt-in means exactly one source, no automatic fallback to the
         // existing source checker or a different backend.
-        this.nativePlaybackExperimental = nativeMode === 'available'
+        this.nativePlaybackExperimental = nativeMode === 'available' || nativeMode === 'embed'
+        this.nativeEmbedExperimental = nativeMode === 'embed'
         this.thumbnail = `https://i.ytimg.com/vi/${requestedVideoId}/hqdefault.jpg`
         this.playabilityStatus = 'OK'
         this.isLoading = false

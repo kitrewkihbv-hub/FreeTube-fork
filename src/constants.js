@@ -18,6 +18,10 @@ const IpcChannels = {
   NATIVE_PLAYER_STOP: 'native-player-stop',
   NATIVE_PLAYER_CONTROL: 'native-player-control',
   NATIVE_PLAYER_SNAPSHOT: 'native-player-snapshot',
+  NATIVE_EMBED_START: 'native-embed-start',
+  NATIVE_EMBED_STOP: 'native-embed-stop',
+  NATIVE_EMBED_FRAME: 'native-embed-frame',
+  NATIVE_EMBED_SNAPSHOT: 'native-embed-snapshot',
   RELAUNCH_REQUEST: 'relaunch-request',
 
   SEARCH_INPUT_HANDLING_READY: 'search-input-handling-ready',

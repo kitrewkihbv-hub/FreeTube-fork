@@ -24,6 +24,9 @@ let ready = false
 let stopPromise = Promise.resolve()
 let observer = null
 let frameRequest = null
+let timer = null
+let polling = false
+let startedAt = 0
 
 function getFrame() {
   const bounds = surface.value.getBoundingClientRect()
@@ -42,6 +45,8 @@ function queueFrame() {
 }
 function reset() {
   ready = false
+  clearInterval(timer)
+  timer = null
   if (frameRequest !== null) cancelAnimationFrame(frameRequest)
   frameRequest = null
   observer?.disconnect()
@@ -56,6 +61,20 @@ function reset() {
     stopPromise = stopPromise.then(() => window.ftElectron.stopNativeEmbed(oldLease)).catch(() => {})
   }
   return stopPromise
+}
+async function poll(current) {
+  if (!active || !ready || current !== generation || polling) return
+  polling = true
+  try {
+    const result = await window.ftElectron.getNativeEmbedSnapshot(lease)
+    if (!active || current !== generation) return
+    if (result.status !== 'ok' || result.phase === 'failed' || (result.phase !== 'loaded' && Date.now() - startedAt > 20000)) {
+      await reset()
+      if (active && current === generation) emit('error')
+    }
+  } catch {
+    if (active && current === generation) { await reset(); if (active && current === generation) emit('error') }
+  } finally { polling = false }
 }
 async function start() {
   const current = ++generation
@@ -76,6 +95,8 @@ async function start() {
     window.addEventListener('scroll', queueFrame, true)
     document.addEventListener('visibilitychange', queueFrame)
     queueFrame()
+    startedAt = Date.now()
+    timer = setInterval(() => poll(current), 500)
     emit('source-set')
   } catch {
     if (active && current === generation) { await reset(); if (active && current === generation) emit('error') }
@@ -88,5 +109,14 @@ onMounted(async () => {
   await start()
 })
 watch(() => props.videoId, () => { if (mounted && active) start() })
-onBeforeUnmount(() => { active = false; generation++; reset() })
+async function destroyPlayer() {
+  active = false
+  generation++
+  await reset()
+  return { startNextVideoInFullscreen: false, startNextVideoInFullwindow: false, startNextVideoInPip: false }
+}
+// The embed owns playback controls; native time, history and caption shortcuts
+// are deliberately not claimed to work in this experimental route.
+defineExpose({ destroyPlayer, hasLoaded: false, isPaused: () => true, togglePlayback: () => {}, pause: () => {}, setCurrentTime: () => {}, toggleCaptions: () => false, getCurrentTime: () => 0 })
+onBeforeUnmount(() => { destroyPlayer() })
 </script>

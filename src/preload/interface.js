@@ -19,6 +19,12 @@ export default {
   stopNativePlayer: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_STOP),
   controlNativePlayer: (command, value) => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_CONTROL, command, value),
   getNativePlayerSnapshot: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_SNAPSHOT),
+  // Embed-test bridge: video ID, geometry and lease only. Disabled unless the
+  // separately marked test app is installed; no URLs or credentials accepted.
+  startNativeEmbed: (videoId, frame, lease) => ipcRenderer.invoke(IpcChannels.NATIVE_EMBED_START, videoId, frame, lease),
+  stopNativeEmbed: lease => ipcRenderer.invoke(IpcChannels.NATIVE_EMBED_STOP, lease),
+  setNativeEmbedFrame: (lease, frame) => ipcRenderer.invoke(IpcChannels.NATIVE_EMBED_FRAME, lease, frame),
+  getNativeEmbedSnapshot: lease => ipcRenderer.invoke(IpcChannels.NATIVE_EMBED_SNAPSHOT, lease),
   /** @param {boolean} active */
   setLocalMusicActive: (active) => ipcRenderer.send(IpcChannels.LOCAL_MUSIC_ACTIVE, active),
   /** @param {{title: string, artist: string, playing: boolean, shuffle: boolean}|null} state */

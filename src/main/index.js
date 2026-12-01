@@ -38,6 +38,7 @@ import { createTitleStatusFile } from './titleStatusFile.cjs'
 import { configureInnertubeHeaders } from './innertubeRequestHeaders.cjs'
 import { createTvPlayerDiscovery } from './tvPlayerDiscovery.cjs'
 import { createNativePlaybackRuntime } from './nativePlaybackRuntime.cjs'
+import { createNativeEmbedRuntime } from './nativeEmbedRuntimeExperiment.cjs'
 import { safePlaybackDiagnostic, nativeMediaStatusDiagnostic } from './playbackDiagnosticFilter.cjs'
 import {
   cancelSignIn,
@@ -1446,8 +1447,14 @@ function runApp() {
     if (process.platform !== 'darwin' || !app.isPackaged || process.env.MACTUBE_NATIVE_PLAYER === '0') return false
     return process.env.MACTUBE_NATIVE_PLAYER === '1' || existsSync(path.join(process.resourcesPath, 'mac-native', 'experiment-enabled.txt'))
   }
+  function isNativeEmbedExperimentEnabled() {
+    return process.platform === 'darwin' && app.isPackaged &&
+      existsSync(path.join(process.resourcesPath, 'mac-native', 'embed-enabled.txt'))
+  }
   let nativePlaybackBroker = null
   let nativePlaybackInitializationFailed = false
+  let nativeEmbedBroker = null
+  let nativeEmbedInitializationFailed = false
   function isNativePlayerCaller(event) {
     try {
       const sender = event.sender
@@ -1479,8 +1486,24 @@ function runApp() {
       return null
     }
   }
+  function getNativeEmbedBroker() {
+    if (nativeEmbedBroker) return nativeEmbedBroker
+    if (nativeEmbedInitializationFailed || !isNativeEmbedExperimentEnabled()) return null
+    try {
+      const addonPath = path.join(process.resourcesPath, 'mac-native', 'embed.node')
+      if (!existsSync(addonPath)) return null
+      const loadNative = createRequire(path.join(process.resourcesPath, 'native-loader.cjs'))
+      nativeEmbedBroker = createNativeEmbedRuntime({ native: loadNative(addonPath), isAppUrl: isFreeTubeUrl,
+        windowForSender: sender => BrowserWindow.fromWebContents(sender) })
+      return nativeEmbedBroker
+    } catch {
+      nativeEmbedInitializationFailed = true
+      return null
+    }
+  }
   ipcMain.handle(IpcChannels.NATIVE_PLAYER_AVAILABLE, event => {
     if (!isNativePlayerCaller(event)) return 'off'
+    if (isNativeEmbedExperimentEnabled()) return getNativeEmbedBroker() ? 'embed' : 'unavailable'
     if (!isNativeExperimentEnabled()) return 'off'
     return getNativePlaybackBroker() ? 'available' : 'unavailable'
   })
@@ -1499,6 +1522,22 @@ function runApp() {
   ipcMain.handle(IpcChannels.NATIVE_PLAYER_SNAPSHOT, event => {
     if (!isNativePlayerCaller(event)) return { status: 'denied' }
     return getNativePlaybackBroker()?.snapshot(event) ?? { status: 'unavailable' }
+  })
+  ipcMain.handle(IpcChannels.NATIVE_EMBED_START, (event, videoId, frame, lease) => {
+    if (!isNativePlayerCaller(event)) return { status: 'denied' }
+    return getNativeEmbedBroker()?.start(event, videoId, frame, lease) ?? { status: 'unavailable' }
+  })
+  ipcMain.handle(IpcChannels.NATIVE_EMBED_STOP, (event, lease) => {
+    if (!isNativePlayerCaller(event)) return { status: 'denied' }
+    return getNativeEmbedBroker()?.stop(event, lease) ?? { status: 'unavailable' }
+  })
+  ipcMain.handle(IpcChannels.NATIVE_EMBED_FRAME, (event, lease, frame) => {
+    if (!isNativePlayerCaller(event)) return { status: 'denied' }
+    return getNativeEmbedBroker()?.frame(event, lease, frame) ?? { status: 'unavailable' }
+  })
+  ipcMain.handle(IpcChannels.NATIVE_EMBED_SNAPSHOT, (event, lease) => {
+    if (!isNativePlayerCaller(event)) return { status: 'denied' }
+    return getNativeEmbedBroker()?.snapshot(event, lease) ?? { status: 'unavailable' }
   })
 
   ipcMain.handle(IpcChannels.GENERATE_PO_TOKEN, (event, videoId, context, initialAttestationData, ytConfig) => {

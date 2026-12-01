@@ -9,5 +9,6 @@ contextBridge.exposeInMainWorld('ftElectron', {
   // Fixture-only aliases for the unshipped embedded-player component.
   startNativeEmbed: (videoId, frame, lease) => ipcRenderer.invoke('native-test-embed-start', videoId, frame, lease),
   stopNativeEmbed: lease => ipcRenderer.invoke('native-test-embed-stop', lease),
-  setNativeEmbedFrame: (lease, frame) => ipcRenderer.invoke('native-test-embed-frame', lease, frame)
+  setNativeEmbedFrame: (lease, frame) => ipcRenderer.invoke('native-test-embed-frame', lease, frame),
+  getNativeEmbedSnapshot: lease => ipcRenderer.invoke('native-test-embed-snapshot', lease)
 })

@@ -969,6 +969,7 @@ Video:
   Native experiment unavailable: The experimental native source is unavailable. No other source was tried.
   Native volume: Volume
   Native experiment label: Experimental native player · limited controls · anonymous playback
+  Native embed experiment label: Experimental YouTube embed · anonymous playback · ads may appear · your MacTube account is not used for playback
   Native family mode unavailable: The experimental player cannot verify family-friendly status before loading, so it is unavailable in family-friendly-only mode.
   IP block: 'YouTube requested sign-in or verification for this playback session. This may be a temporary network or client restriction, not necessarily an IP block. Try again later or watch on YouTube.'
   MembersOnly: Members-only videos cannot be watched with FreeTube as they require Google login and paid membership to the uploader's channel.

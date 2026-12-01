@@ -69,6 +69,15 @@ function createNativeEmbedBroker({ session, adapter, isAppUrl, windowForSender }
     if (!validFrame(value)) return { status: 'invalid-input' }
     try { return { status: 'ok', visible: adapter.setFrame(value.x, value.y, value.width, value.height) === true } } catch { return { status: 'unavailable' } }
   }
-  return { start, stop, frame }
+  function snapshot(event, lease) {
+    const current = matching(event, lease)
+    if (!current || !current.sourceSet) return { status: 'denied' }
+    try {
+      const phase = adapter.snapshot?.()
+      if (!['preparing', 'loading', 'loaded', 'failed'].includes(phase)) return { status: 'unavailable' }
+      return { status: 'ok', phase }
+    } catch { return { status: 'unavailable' } }
+  }
+  return { start, stop, frame, snapshot }
 }
 module.exports = { createNativeEmbedBroker }
