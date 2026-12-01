@@ -112,7 +112,7 @@ app.whenReady().then(async () => {
   app.exit(0)
 }).catch(error => {
   // All fixture values are synthetic. Do not print real page/network payloads.
-  console.error(`WebKit fixture failed: ${error.message}`)
+  console.error(`WebKit fixture failed: ${String(error.message).replace(/\s+/g, ' ')}; allowed=${allowedRequests}; redirects=${redirectRequests}; denied=${deniedRequests}; status=${native.snapshot().status}`)
   try { native.stop(); server?.close(); sentinel?.close() } catch {}
   clearTimeout(watchdog); app.exit(1)
 })
