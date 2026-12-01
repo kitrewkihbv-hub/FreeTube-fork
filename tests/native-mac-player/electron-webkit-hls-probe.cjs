@@ -5,22 +5,20 @@ const assert = require('node:assert/strict')
 const { createServer } = require('node:http')
 const { readFileSync } = require('node:fs')
 const path = require('node:path')
-const vm = require('node:vm')
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, session: electronSession } = require('electron')
 const { createNativeSingleSourceSession } = require('../../src/main/nativeSingleSourceSession.cjs')
 const { solveHlsN } = require('../../src/main/nativeHlsNSolver.cjs')
+const { createSandboxedHlsSolver } = require('../../src/main/nativeHlsSolverSandbox.cjs')
 const webkit = require(path.resolve(process.env.NATIVE_WEBKIT_PROBE))
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const bytes = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
 const id = 'abcdefghijk'
 const fakeManifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/synthetic?signature=fake'
 const solverDir = path.resolve(__dirname, '../../src/renderer/helpers/player/tv-solver')
-const solverScripts = ['meriyah-6.1.4.min.txt', 'astring-1.9.0.min.txt', 'yt.solver.core.txt'].map(name => readFileSync(path.join(solverDir, name), 'utf8')).join('\n')
+const solverScripts = ['meriyah-6.1.4.min.txt', 'astring-1.9.0.min.txt', 'yt.solver.core.txt'].map(name => readFileSync(path.join(solverDir, name), 'utf8'))
 const fakePlayer = `(function(){function Box(url,s,sig){this.v={}} Box.prototype.set=function(k,v){this.v[k]=v};Box.prototype.get=function(k){return this.v[k]};Box.prototype.transform=function(){this.v.n=this.v.n.split('').reverse().join('')};function Factory(url,s,sig){var box=new Box();box.set("alr","yes");return box}var cfg={signatureTimestamp:12345001};}).call(this);`
-// Synthetic script only. Node's vm is NOT a security boundary for real player code.
-const syntheticSolve = input => JSON.parse(vm.runInNewContext(`${solverScripts}\nJSON.stringify(jsc(${JSON.stringify(input)}))`, { URL }, { timeout: 10000 }))
 const watchdog = setTimeout(() => { console.error('WebKit to AVPlayer fixture timed out'); app.exit(1) }, 90000)
-let server, sentinel, win
+let server, sentinel, win, sandboxSolver
 let fixtureCounts = () => ({})
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function waitFor(fn, label) {
@@ -77,6 +75,7 @@ app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   await win.loadURL('data:text/html,<html><body>Offline WebKit to AVPlayer</body></html>')
   let loads = 0, extractionGeneration = 0, mapping = null
+  sandboxSolver = createSandboxedHlsSolver({ BrowserWindow, session: electronSession, scripts: solverScripts })
   const session = createNativeSingleSourceSession({
     resolve: async (videoId, { signal }) => {
       const generation = ++extractionGeneration
@@ -86,7 +85,7 @@ app.whenReady().then(async () => {
         if (signal.aborted) throw Error('cancelled')
         const result = webkit.snapshot()
         if (result.status !== 'found') throw Error('fixture unavailable')
-        const solution = await solveHlsN({ master, masterUrl: result.manifestUrl, playerScript: fakePlayer, solve: syntheticSolve, signal })
+        const solution = await solveHlsN({ master, masterUrl: result.manifestUrl, playerScript: fakePlayer, solve: sandboxSolver.solve, signal })
         if (solution.status !== 'solved' || signal.aborted || generation !== extractionGeneration) throw Error('synthetic n challenge unavailable')
         mapping = solution
         return { manifestUrl: result.manifestUrl }
@@ -108,6 +107,15 @@ app.whenReady().then(async () => {
   native.pause(); await waitFor(() => native.snapshot().rate === 0, 'pause')
   assert.ok(playlistRequests > 0 && (process.env.HLS_FIXTURE_SINGLE === '1' || variantRequests > 0) && mediaRequests > 0, 'fixture playlists and media used the solved n')
   assert.equal(leakedCredentials, 0)
+  const malicious = fakePlayer.replace("this.v.n=this.v.n.split('').reverse().join('')", `fetch(${JSON.stringify(blocked)}).catch(()=>{});this.v.n=typeof process==='undefined'&&typeof fetch==='function'?this.v.n.split('').reverse().join(''):'bad'`)
+  const hostileResult = await solveHlsN({ master, masterUrl: fakeManifest, playerScript: malicious, solve: sandboxSolver.solve })
+  assert.equal(hostileResult.status, 'solved', 'synthetic script executed without Node access')
+  await wait(200)
+  assert.equal(sentinelRequests, 0, 'solver renderer cannot contact an HTTP origin')
+  const hanging = fakePlayer.replace("this.v.n=this.v.n.split('').reverse().join('')", "while(true){};this.v.n=this.v.n.split('').reverse().join('')")
+  const timeoutSolver = createSandboxedHlsSolver({ BrowserWindow, session: electronSession, scripts: solverScripts, timeoutMs: 1500 })
+  const input = { type: 'player', player: hanging, requests: [{ type: 'n', challenges: ['abcdef'] }] }
+  try { await assert.rejects(timeoutSolver.solve(input), error => error.code === 'timeout') } finally { timeoutSolver.dispose() }
   session.stop(); assert.throws(() => native.snapshot(), /not attached/)
   assert.deepEqual(webkit.snapshot(), { status: 'idle' })
   assert.equal(native.attach(win.getNativeWindowHandle()), true)
@@ -126,13 +134,13 @@ app.whenReady().then(async () => {
   native.destroy()
   await waitFor(() => slowClosed > 0, 'slow request cancelled')
   assert.equal(sentinelRequests, 0); assert.equal(leakedCredentials, 0)
-  server.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
+  sandboxSolver.dispose(); server.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
   console.log('Offline WKWebView -> fixture HLS proxy -> AVPlayer, n rewrite, seek, isolation and cancellation passed')
   app.exit(0)
 }).catch(error => {
   let diagnostic = {}
   try { diagnostic = { player: native.snapshot(), errors: native.fixturePlayerErrors(), proxy: native.fixtureProxyStats(), trace: native.fixtureProxyTrace(), requests: fixtureCounts() } } catch {}
   console.error(`WebKit to AVPlayer fixture failed: ${error.message}; fixture-diagnostic=${JSON.stringify(diagnostic)}`)
-  try { webkit.stop(); native.destroy(); server?.close(); sentinel?.close(); win?.destroy() } catch {}
+  try { sandboxSolver?.dispose(); webkit.stop(); native.destroy(); server?.close(); sentinel?.close(); win?.destroy() } catch {}
   clearTimeout(watchdog); app.exit(1)
 })
