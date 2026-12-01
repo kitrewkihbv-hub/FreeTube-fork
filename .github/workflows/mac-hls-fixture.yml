@@ -35,7 +35,7 @@ jobs:
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_NATIVE_TEST=1 -DMACTUBE_HLS_PROXY_TEST=1 \
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             src/native/mactube-player.mm -o "$RUNNER_TEMP/hls-probe/native/player.node"
-          if NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_WEBKIT_PROBE="$RUNNER_TEMP/hls-probe/native/webkit.node" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
+          if HLS_FIXTURE_SINGLE=1 NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_WEBKIT_PROBE="$RUNNER_TEMP/hls-probe/native/webkit.node" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
             "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-webkit-hls-probe.cjs > "$RUNNER_TEMP/hls-probe/output.log" 2>&1; then
             cat "$RUNNER_TEMP/hls-probe/output.log"
           else

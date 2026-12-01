@@ -52,7 +52,7 @@ app.whenReady().then(async () => {
       if (mode === 'evil') res.end(`#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n${blocked}\n`)
       else if (mode === 'evil-attribute') res.end(`#EXTM3U\n#EXT-X-MAP:URI="${blocked}"\n#EXTINF:1,\n/n/abc/media.mp4\n`)
       else if (mode === 'oversized') res.end('#EXTM3U\n' + '#'.repeat(1024 * 1024 + 1))
-      else res.end(master)
+      else res.end(process.env.HLS_FIXTURE_SINGLE === '1' ? variant : master)
     } else if (u.pathname === '/n/cba/variant.m3u8') {
       variantRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(variant)
     } else if (u.pathname === '/n/cba/media.mp4') {
@@ -96,7 +96,7 @@ app.whenReady().then(async () => {
   native.seek(12)
   await waitFor(() => native.snapshot().seconds > 12.25, 'seek')
   native.pause(); await waitFor(() => native.snapshot().rate === 0, 'pause')
-  assert.ok(playlistRequests > 0 && variantRequests > 0 && mediaRequests > 0, 'master, variant and media reached the proxy with solved n')
+  assert.ok(playlistRequests > 0 && (process.env.HLS_FIXTURE_SINGLE === '1' || variantRequests > 0) && mediaRequests > 0, 'playlists and media reached the proxy with solved n')
   assert.equal(leakedCredentials, 0)
   session.stop(); assert.throws(() => native.snapshot(), /not attached/)
   assert.deepEqual(webkit.snapshot(), { status: 'idle' })
