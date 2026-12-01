@@ -5,13 +5,20 @@ const assert = require('node:assert/strict')
 const { createServer } = require('node:http')
 const { readFileSync } = require('node:fs')
 const path = require('node:path')
+const vm = require('node:vm')
 const { app, BrowserWindow } = require('electron')
 const { createNativeSingleSourceSession } = require('../../src/main/nativeSingleSourceSession.cjs')
+const { solveHlsN } = require('../../src/main/nativeHlsNSolver.cjs')
 const webkit = require(path.resolve(process.env.NATIVE_WEBKIT_PROBE))
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const bytes = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
 const id = 'abcdefghijk'
 const fakeManifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/synthetic?signature=fake'
+const solverDir = path.resolve(__dirname, '../../src/renderer/helpers/player/tv-solver')
+const solverScripts = ['meriyah-6.1.4.min.txt', 'astring-1.9.0.min.txt', 'yt.solver.core.txt'].map(name => readFileSync(path.join(solverDir, name), 'utf8')).join('\n')
+const fakePlayer = `(function(){function Box(url,s,sig){this.v={}} Box.prototype.set=function(k,v){this.v[k]=v};Box.prototype.get=function(k){return this.v[k]};Box.prototype.transform=function(){this.v.n=this.v.n.split('').reverse().join('')};function Factory(url,s,sig){var box=new Box();box.set("alr","yes");return box}var cfg={signatureTimestamp:12345001};}).call(this);`
+// Synthetic script only. Node's vm is NOT a security boundary for real player code.
+const syntheticSolve = input => JSON.parse(vm.runInNewContext(`${solverScripts}\nJSON.stringify(jsc(${JSON.stringify(input)}))`, { URL }, { timeout: 10000 }))
 const watchdog = setTimeout(() => { console.error('WebKit to AVPlayer fixture timed out'); app.exit(1) }, 90000)
 let server, sentinel, win
 let fixtureCounts = () => ({})
@@ -28,8 +35,8 @@ app.whenReady().then(async () => {
   sentinel = createServer((_req, res) => { sentinelRequests++; res.writeHead(200); res.end('unexpected') })
   await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
   const blocked = `http://127.0.0.1:${sentinel.address().port}/stolen`
-  const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=320x180\n/n/abc/variant.m3u8\n'
-  const variant = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="/n/abc/media.mp4",BYTERANGE="791@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${bytes.length - 791}@791\n/n/abc/media.mp4\n#EXT-X-ENDLIST\n`
+  const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=320x180\n/n/abcdef/variant.m3u8\n'
+  const variant = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="/n/abcdef/media.mp4",BYTERANGE="791@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${bytes.length - 791}@791\n/n/abcdef/media.mp4\n#EXT-X-ENDLIST\n`
   server = createServer((req, res) => {
     if (req.headers.cookie || req.headers.authorization) leakedCredentials++
     const u = new URL(req.url, 'http://127.0.0.1')
@@ -53,9 +60,9 @@ app.whenReady().then(async () => {
       else if (mode === 'evil-attribute') res.end(`#EXTM3U\n#EXT-X-MAP:URI="${blocked}"\n#EXTINF:1,\n/n/abc/media.mp4\n`)
       else if (mode === 'oversized') res.end('#EXTM3U\n' + '#'.repeat(1024 * 1024 + 1))
       else res.end(process.env.HLS_FIXTURE_SINGLE === '1' ? variant : master)
-    } else if (u.pathname === '/n/cba/variant.m3u8') {
+    } else if (u.pathname === '/n/fedcba/variant.m3u8') {
       variantRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(variant)
-    } else if (u.pathname === '/n/cba/media.mp4') {
+    } else if (u.pathname === '/n/fedcba/media.mp4') {
       mediaRequests++
       const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/)
       const start = range ? Number(range[1]) : 0
@@ -69,7 +76,7 @@ app.whenReady().then(async () => {
   const base = `http://127.0.0.1:${server.address().port}`
   win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   await win.loadURL('data:text/html,<html><body>Offline WebKit to AVPlayer</body></html>')
-  let loads = 0, extractionGeneration = 0
+  let loads = 0, extractionGeneration = 0, mapping = null
   const session = createNativeSingleSourceSession({
     resolve: async (videoId, { signal }) => {
       const generation = ++extractionGeneration
@@ -79,12 +86,15 @@ app.whenReady().then(async () => {
         if (signal.aborted) throw Error('cancelled')
         const result = webkit.snapshot()
         if (result.status !== 'found') throw Error('fixture unavailable')
+        const solution = await solveHlsN({ master, masterUrl: result.manifestUrl, playerScript: fakePlayer, solve: syntheticSolve, signal })
+        if (solution.status !== 'solved' || signal.aborted || generation !== extractionGeneration) throw Error('synthetic n challenge unavailable')
+        mapping = solution
         return { manifestUrl: result.manifestUrl }
       } finally { if (generation === extractionGeneration) webkit.stop() }
     },
     adapter: {
       attach: (handle, frame) => { const ok = native.attach(handle); native.setFrame(frame.x, frame.y, frame.width, frame.height); return ok },
-      load: url => { assert.equal(url, fakeManifest); loads++; native.loadFixtureProxy(`${base}/fixture.m3u8`, 'abc', 'cba') },
+      load: url => { assert.equal(url, fakeManifest); assert.equal(mapping?.status, 'solved'); loads++; native.loadFixtureProxy(`${base}/fixture.m3u8`, mapping.unsolved, mapping.solved) },
       destroy: () => native.destroy()
     }
   })
