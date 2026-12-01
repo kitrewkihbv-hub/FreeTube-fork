@@ -109,8 +109,20 @@ async function run() {
     const phase = ['preparing', 'loading', 'failed'].includes(snapshot?.phase) ? snapshot.phase : 'unexpected'
     throw Error(`Packaged embed wrapper: ${phase}`)
   }
+  await evaluate("location.hash = '/watch/abcdefghijk'; true")
+  const watchDeadline = Date.now() + 25000
+  let watchState = 'loading'
+  while (Date.now() < watchDeadline) {
+    watchState = await evaluate("document.body.innerText.includes('The experimental native source is unavailable') ? 'unavailable' : document.body.innerText.includes('Experimental YouTube embed') ? 'embed' : 'loading'")
+    if (watchState !== 'loading') break
+    await wait(300)
+  }
+  if (watchState !== 'embed') throw Error(`Packaged Watch route: ${watchState}`)
+  await wait(3500)
+  watchState = await evaluate("document.body.innerText.includes('The experimental native source is unavailable') ? 'unavailable' : document.body.innerText.includes('Experimental YouTube embed') ? 'embed' : 'loading'")
+  if (watchState !== 'embed') throw Error(`Packaged Watch after mount: ${watchState}`)
   socket.close()
-  console.log('Packaged preload, guarded IPC, local wrapper and native WebKit teardown passed')
+  console.log('Packaged preload, guarded IPC, native WebKit and Watch route passed')
 }
 const timer = setTimeout(() => { console.error('::error::Packaged app smoke timed out'); child.kill('SIGTERM'); process.exit(1) }, 90000)
 run().then(() => { clearTimeout(timer); child.kill('SIGTERM') }).catch(error => {
