@@ -10,6 +10,7 @@ const { createNativeSingleSourceSession } = require('../../src/main/nativeSingle
 const { solveHlsN } = require('../../src/main/nativeHlsNSolver.cjs')
 const { resolveWebKitHls, playerScriptUrl } = require('../../src/main/nativeWebHlsResolver.cjs')
 const { createSandboxedHlsSolver } = require('../../src/main/nativeHlsSolverSandbox.cjs')
+const { createLoopbackHlsProxy } = require('../../src/main/nativeLoopbackHlsProxy.cjs')
 const webkit = require(path.resolve(process.env.NATIVE_WEBKIT_PROBE))
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const bytes = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
@@ -20,7 +21,7 @@ const solverDir = path.resolve(__dirname, '../../src/renderer/helpers/player/tv-
 const solverScripts = ['meriyah-6.1.4.min.txt', 'astring-1.9.0.min.txt', 'yt.solver.core.txt'].map(name => readFileSync(path.join(solverDir, name), 'utf8'))
 const fakePlayer = `(function(){function Box(url,s,sig){this.v={}} Box.prototype.set=function(k,v){this.v[k]=v};Box.prototype.get=function(k){return this.v[k]};Box.prototype.transform=function(){this.v.n=this.v.n.split('').reverse().join('')};function Factory(url,s,sig){var box=new Box();box.set("alr","yes");return box}var cfg={signatureTimestamp:12345001};}).call(this);`
 const watchdog = setTimeout(() => { console.error('WebKit to AVPlayer fixture timed out'); app.exit(1) }, 90000)
-let server, sentinel, win, sandboxSolver
+let server, sentinel, win, sandboxSolver, loopbackProxy
 let fixtureCounts = () => ({})
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 async function waitFor(fn, label) {
@@ -83,6 +84,29 @@ app.whenReady().then(async () => {
   win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   await win.loadURL('data:text/html,<html><body>Offline WebKit to AVPlayer</body></html>')
   let loads = 0, extractionGeneration = 0, resolverRequests = 0, resolverStatus = 'not-started', mapping = null
+  let useLoopback = false, loopbackAddress
+  const loopbackCounts = { master: 0, videoPlaylist: 0, audioPlaylist: 0, video: 0, audio: 0 }
+  // This is an in-memory fixture fetch, not a mapping that can reach YouTube.
+  async function fetchLoopbackFixture(url, options) {
+    assert.equal(options.redirect, 'error'); assert.equal(options.credentials, 'omit')
+    assert(!options.headers.Cookie && !options.headers.Authorization)
+    let data, key
+    if (url === fakeManifest) { data = master; key = 'master' }
+    else if (url === 'https://manifest.googlevideo.com/n/fedcba/variant.m3u8') { data = variant; key = 'videoPlaylist' }
+    else if (url === 'https://manifest.googlevideo.com/n/fedcba/audio.m3u8') { data = audioVariant; key = 'audioPlaylist' }
+    else if (url === 'https://manifest.googlevideo.com/n/fedcba/media.mp4') { data = bytes; key = 'video' }
+    else if (url === 'https://manifest.googlevideo.com/n/fedcba/audio.mp4') { data = audioBytes; key = 'audio' }
+    else throw Error('unexpected fixture request')
+    loopbackCounts[key]++
+    if (options.headers.Range) {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(options.headers.Range)
+      assert(match && Buffer.isBuffer(data))
+      const start = Number(match[1]), end = match[2] ? Math.min(Number(match[2]), data.length - 1) : data.length - 1
+      if (start > end) return new Response(null, { status: 416 })
+      return new Response(data.subarray(start, end + 1), { status: 206, headers: { 'content-type': key === 'audio' ? 'audio/mp4' : 'video/mp4', 'content-length': String(end - start + 1), 'content-range': `bytes ${start}-${end}/${data.length}` } })
+    }
+    return new Response(data, { status: 200, headers: { 'content-length': String(Buffer.byteLength(data)), 'content-type': key === 'audio' ? 'audio/mp4' : 'video/mp4' } })
+  }
   sandboxSolver = createSandboxedHlsSolver({ BrowserWindow, session: electronSession, scripts: solverScripts })
   const session = createNativeSingleSourceSession({
     resolve: async (videoId, { signal }) => {
@@ -112,12 +136,24 @@ app.whenReady().then(async () => {
       resolverStatus = result.status
       if (result.status !== 'source-ready' || !result.mapping || signal.aborted || generation !== extractionGeneration) throw Error('synthetic HLS resolution unavailable')
       mapping = result.mapping
+      if (useLoopback) {
+        const proxy = createLoopbackHlsProxy({ rootUrl: result.manifestUrl, mapping, fetch: fetchLoopbackFixture })
+        loopbackProxy = proxy
+        try {
+          loopbackAddress = await proxy.start()
+          if (signal.aborted || generation !== extractionGeneration) throw Error('cancelled')
+        } catch (error) { proxy.stop(); if (loopbackProxy === proxy) loopbackProxy = null; throw error }
+      }
       return { manifestUrl: result.manifestUrl }
     },
     adapter: {
       attach: (handle, frame) => { const ok = native.attach(handle); native.setFrame(frame.x, frame.y, frame.width, frame.height); return ok },
-      load: url => { assert.equal(url, fakeManifest); assert.equal(mapping?.unsolved, 'abcdef'); assert.equal(mapping?.solved, 'fedcba'); loads++; native.loadFixtureProxy(`${base}/fixture.m3u8`, mapping.unsolved, mapping.solved) },
-      destroy: () => native.destroy()
+      load: url => {
+        assert.equal(url, fakeManifest); assert.equal(mapping?.unsolved, 'abcdef'); assert.equal(mapping?.solved, 'fedcba'); loads++
+        if (useLoopback) native.loadLocalHls(loopbackAddress)
+        else native.loadFixtureProxy(`${base}/fixture.m3u8`, mapping.unsolved, mapping.solved)
+      },
+      destroy: () => { native.destroy(); loopbackProxy?.stop(); loopbackProxy = null }
     }
   })
   const started = await session.start(id, win.getNativeWindowHandle(), { x: 20, y: 20, width: 320, height: 180 })
@@ -143,6 +179,21 @@ app.whenReady().then(async () => {
   try { await assert.rejects(timeoutSolver.solve(input), error => error.code === 'timeout') } finally { timeoutSolver.dispose() }
   session.stop(); assert.throws(() => native.snapshot(), /not attached/)
   assert.deepEqual(webkit.snapshot(), { status: 'idle' })
+  // A second independent fixture case exercises the same single route with
+  // the ordinary HTTP proxy. This is not a runtime fallback or source cycle.
+  useLoopback = true
+  const loopbackStarted = await session.start(id, win.getNativeWindowHandle(), { x: 20, y: 20, width: 320, height: 180 })
+  assert.equal(loopbackStarted.status, 'source-set', `loopback fixture start failed; resolver=${resolverStatus}; code=${loopbackStarted.code || 'none'}`)
+  assert.equal(loads, 2); assert.equal(playerRequests, 2); assert.equal(resolverRequests, 4)
+  await waitFor(() => native.snapshot().status === 1, 'loopback player ready')
+  await waitFor(() => native.snapshot().seconds > 1, 'loopback player advancing')
+  await waitFor(() => native.hasDecodedFrame(), 'loopback decoded frame')
+  native.seek(12); await waitFor(() => native.snapshot().seconds > 12.25, 'loopback seek')
+  native.pause(); await waitFor(() => native.snapshot().rate === 0, 'loopback pause')
+  await waitFor(() => Object.values(loopbackCounts).every(value => value > 0), 'loopback separate audio and video')
+  session.stop(); assert.throws(() => native.snapshot(), /not attached/)
+  assert.equal(loopbackProxy, null)
+  assert.equal(sentinelRequests, 0)
   assert.equal(native.attach(win.getNativeWindowHandle()), true)
   native.setFrame(20, 20, 320, 180)
   for (const invalid of ['https://example.invalid/fixture.m3u8', `${base}/elsewhere`, `http://user@127.0.0.1:${server.address().port}/fixture.m3u8`]) {
@@ -166,6 +217,6 @@ app.whenReady().then(async () => {
   let diagnostic = {}
   try { diagnostic = { player: native.snapshot(), errors: native.fixturePlayerErrors(), proxy: native.fixtureProxyStats(), trace: native.fixtureProxyTrace(), requests: fixtureCounts() } } catch {}
   console.error(`WebKit to AVPlayer fixture failed: ${error.message}; fixture-diagnostic=${JSON.stringify(diagnostic)}`)
-  try { sandboxSolver?.dispose(); webkit.stop(); native.destroy(); server?.close(); sentinel?.close(); win?.destroy() } catch {}
+  try { sandboxSolver?.dispose(); webkit.stop(); native.destroy(); loopbackProxy?.stop(); server?.close(); sentinel?.close(); win?.destroy() } catch {}
   clearTimeout(watchdog); app.exit(1)
 })
