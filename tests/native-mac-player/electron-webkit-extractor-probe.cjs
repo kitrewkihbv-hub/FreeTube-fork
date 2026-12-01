@@ -60,8 +60,8 @@ app.whenReady().then(async () => {
       cookieSeen[scenario === 'cookie-first' ? 'firstPage' : 'secondPage'] = !!req.headers.cookie?.includes('fixture_marker=synthetic')
     }
     let script = ''
-    if (scenario === 'fetch' || scenario === 'second' || scenario === 'slow') {
-      script = `${scenario === 'fetch' ? 'window.ytcfg={get:()=>"https://www.youtube.com/s/player/deadbeef/player_es6/base.js"};' : ''}fetch('/youtubei/v1/player?scenario=${scenario}&v=${video}', {method:'POST'}).catch(()=>{})`
+    if (scenario === 'fetch' || scenario === 'late-player' || scenario === 'second' || scenario === 'slow') {
+      script = `${scenario === 'fetch' ? 'window.ytcfg={get:()=>"https://www.youtube.com/s/player/deadbeef/player_es6/base.js"};' : ''}fetch('/youtubei/v1/player?scenario=${scenario}&v=${video}', {method:'POST'}).catch(()=>{});${scenario === 'late-player' ? 'setTimeout(()=>window.ytcfg={get:()=>"https://www.youtube.com/s/player/deadbeef/player_es6/base.js"},300)' : ''}`
     } else if (scenario === 'xhr') {
       script = `let x=new XMLHttpRequest();x.open('POST','/youtubei/v1/player?v=${video}');x.send()`
     } else if (scenario === 'initial') {
@@ -96,9 +96,9 @@ app.whenReady().then(async () => {
   assert.throws(() => native.start('bad', fixture('fetch')), /Invalid offline fixture/)
   assert.throws(() => native.start(id, fixture('fetch', other)), /Invalid offline fixture/)
   assert.throws(() => native.start(id, `http://127.0.0.1:${port}/watch?v=${id}&v=${id}`), /Invalid offline fixture/)
-  for (const scenario of ['fetch', 'xhr', 'initial']) {
+  for (const scenario of ['fetch', 'late-player', 'xhr', 'initial']) {
     native.start(id, fixture(scenario))
-    await found(manifest, scenario === 'fetch' ? 'deadbeef' : null)
+    await found(manifest, scenario === 'fetch' || scenario === 'late-player' ? 'deadbeef' : null)
     native.stop(); assert.deepEqual(native.snapshot(), { status: 'idle' })
   }
   for (const scenario of ['wrong', 'untrusted', 'subframe']) {

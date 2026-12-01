@@ -8,7 +8,7 @@ assert.ok(source)
 const id = 'abcdefghijk', other = 'lmnopqrstuv'
 const manifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/synthetic?secret=fake'
 const payload = (videoId = id, url = manifest) => ({ videoDetails: { videoId }, streamingData: { hlsManifestUrl: url } })
-function makeContext() {
+function makeContext(schedule = callback => queueMicrotask(callback)) {
   const messages = []
   const location = { href: `https://www.youtube.com/watch?v=${id}`, hostname: 'www.youtube.com', origin: 'https://www.youtube.com' }
   let responseBody = JSON.stringify(payload())
@@ -26,14 +26,15 @@ function makeContext() {
     }
   }
   const handlers = {}
+  let scripts = []
   const window = {
     webkit: { messageHandlers: { mactubeHls: { postMessage: value => messages.push(value) } } },
     fetch: () => hold ? new Promise(resolve => { fetchFinish = resolve }) : Promise.resolve(new Response(responseBody))
   }
-  const document = { addEventListener: (event, callback) => { handlers[event] = callback }, querySelectorAll: () => [] }
-  const context = { location, window, document, XMLHttpRequest: XHR, URL, TextDecoder, Response }
+  const document = { addEventListener: (event, callback) => { handlers[event] = callback }, querySelectorAll: () => scripts }
+  const context = { location, window, document, XMLHttpRequest: XHR, URL, TextDecoder, Response, setTimeout: schedule }
   vm.runInNewContext(source, context)
-  return { window, location, handlers, XHR, messages, setResponse: value => { responseBody = value }, hold: () => { hold = true }, finish: () => fetchFinish(new Response(responseBody)) }
+  return { window, location, handlers, XHR, messages, setScripts: values => { scripts = values.map(src => ({ src })) }, setResponse: value => { responseBody = value }, hold: () => { hold = true }, finish: () => fetchFinish(new Response(responseBody)) }
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 10))
 async function test() {
@@ -50,18 +51,29 @@ async function test() {
     await g.window.fetch('/youtubei/v1/player'); await settle(); assert.equal(g.messages[0].playerId, null)
   }
   {
+    const f = makeContext(); let attempts = 0
+    f.window.ytcfg = { get: () => ++attempts >= 5 ? '/s/player/deadbeef/player_es6/base.js' : null }
+    await f.window.fetch('/youtubei/v1/player'); await settle()
+    assert.equal(f.messages.length, 1); assert.equal(f.messages[0].playerId, 'deadbeef', 'late player ID is captured')
+    const g = makeContext()
+    g.window.ytcfg = { get: () => { throw Error('unavailable') } }
+    g.setScripts(['https://[bad', 'https://www.youtube.com/s/player/deadbeef/player_es6/base.js'])
+    await g.window.fetch('/youtubei/v1/player'); await settle()
+    assert.equal(g.messages[0].playerId, 'deadbeef', 'invalid candidates do not hide a later valid script')
+  }
+  {
     const f = makeContext()
     const x = new f.XHR(); x.open('POST', '/youtubei/v1/player'); x.send(); x.fire(JSON.stringify(payload()))
-    assert.equal(f.messages.length, 1)
+    await settle(); assert.equal(f.messages.length, 1)
   }
   {
     const f = makeContext()
     const x = new f.XHR(); x.open('POST', '/youtubei/v1/player'); x.send(); x.fire(payload(), 'json')
-    assert.equal(f.messages.length, 1)
+    await settle(); assert.equal(f.messages.length, 1)
   }
   {
     const f = makeContext(); f.window.ytInitialPlayerResponse = payload(); f.handlers.DOMContentLoaded()
-    assert.equal(f.messages.length, 1)
+    await settle(); assert.equal(f.messages.length, 1)
   }
   for (const url of ['https://www.youtube.com.evil.invalid/youtubei/v1/player', 'https://www.youtube.com:444/youtubei/v1/player', '/youtubei/v1/player/extra']) {
     const f = makeContext(); await f.window.fetch(url); await settle(); assert.equal(f.messages.length, 0)
@@ -79,6 +91,19 @@ async function test() {
   {
     const f = makeContext(); f.hold(); const pending = f.window.fetch('/youtubei/v1/player')
     f.location.href = `https://www.youtube.com/watch?v=${other}`; f.finish(); await pending; await settle(); assert.equal(f.messages.length, 0, 'stale page response rejected')
+  }
+  {
+    const timers = [], f = makeContext(callback => timers.push(callback))
+    await f.window.fetch('/youtubei/v1/player'); await settle()
+    assert.equal(timers.length, 1); assert.equal(f.messages.length, 0)
+    f.location.href = `https://www.youtube.com/watch?v=${other}`
+    f.setResponse(JSON.stringify(payload(other)))
+    await f.window.fetch('/youtubei/v1/player'); await settle()
+    assert.equal(timers.length, 2)
+    f.window.ytcfg = { get: () => '/s/player/deadbeef/base.js' }
+    timers.shift()(); timers.shift()()
+    assert.equal(f.messages.length, 1); assert.equal(f.messages[0].videoId, other)
+    assert.equal(f.messages[0].playerId, 'deadbeef', 'stale retry cannot override new page')
   }
   const native = fs.readFileSync('src/native/mactube-webkit-probe.mm', 'utf8')
   assert.match(native, /#if !defined\(MACTUBE_WEBKIT_TEST\)/)

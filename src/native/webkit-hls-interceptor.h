@@ -8,6 +8,9 @@ static const char kWebKitHlsInterceptor[] = R"MACTUBE_JS(
   'use strict'
   const maxBytes = 2 * 1024 * 1024
   let sent = false
+  let pending = false
+  let pendingId = null
+  let candidateGeneration = 0
   const pageId = () => {
     try { return new URL(location.href).searchParams.get('v') } catch { return null }
   }
@@ -36,28 +39,52 @@ static const char kWebKitHlsInterceptor[] = R"MACTUBE_JS(
     try {
       const candidates = []
       if (window.ytcfg && typeof window.ytcfg.get === 'function') {
-        candidates.push(window.ytcfg.get('PLAYER_JS_URL'), window.ytcfg.get('jsUrl'))
+        try { candidates.push(window.ytcfg.get('PLAYER_JS_URL')) } catch { /* try other sources */ }
+        try { candidates.push(window.ytcfg.get('jsUrl')) } catch { /* try other sources */ }
       }
-      for (const script of document.querySelectorAll('script[src]')) candidates.push(script.src)
+      const scripts = document.querySelectorAll('script[src]')
+      for (let i = 0; i < Math.min(scripts.length, 128); i++) candidates.push(scripts[i].src)
       for (const candidate of candidates) {
         if (typeof candidate !== 'string' || !candidate) continue
-        const url = new URL(candidate, 'https://www.youtube.com/')
-        if (url.protocol !== 'https:' || url.hostname !== 'www.youtube.com' || url.port || url.username || url.password) continue
-        const match = url.pathname.match(/^\/s\/player\/([a-f0-9]{8,16})\//)
-        if (match) return match[1]
+        try {
+          const url = new URL(candidate, 'https://www.youtube.com/')
+          if (url.protocol !== 'https:' || url.hostname !== 'www.youtube.com' || url.port || url.username || url.password) continue
+          const match = url.pathname.match(/^\/s\/player\/([a-f0-9]{8,16})\//)
+          if (match) return match[1]
+        } catch { /* malformed candidate; continue */ }
       }
     } catch { /* player version not yet available */ }
     return null
   }
+  // The player response can arrive before ytcfg or script tags. Wait briefly
+  // for the player ID, but never use a candidate after page/video navigation.
+  const sendWhenReady = (url, requestedId, attempt, generation) => {
+    if (generation !== candidateGeneration) return
+    try {
+      if (sent || pageId() !== requestedId) { pending = false; pendingId = null; return }
+      const id = playerId()
+      if (!id && attempt < 10) {
+        setTimeout(() => sendWhenReady(url, requestedId, attempt + 1, generation), 100)
+        return
+      }
+      sent = true
+      pending = false
+      pendingId = null
+      window.webkit.messageHandlers.mactubeHls.postMessage({ videoId: requestedId, manifestUrl: url, playerId: id })
+    } catch { pending = false; pendingId = null }
+  }
   const inspect = (value, requestedId) => {
     try {
       if (sent || !requestedId || pageId() !== requestedId) return
+      if (pending && pendingId !== requestedId) { pending = false; pendingId = null; candidateGeneration++ }
+      if (pending) return
       const data = typeof value === 'string' ? JSON.parse(value) : value
       const url = data && data.streamingData && data.streamingData.hlsManifestUrl
       if (!data || !data.videoDetails || data.videoDetails.videoId !== requestedId || !trustedHls(url)) return
-      sent = true
-      window.webkit.messageHandlers.mactubeHls.postMessage({ videoId: requestedId, manifestUrl: url, playerId: playerId() })
-    } catch { /* malformed or unavailable response */ }
+      pending = true
+      pendingId = requestedId
+      sendWhenReady(url, requestedId, 0, ++candidateGeneration)
+    } catch { pending = false; pendingId = null /* malformed or unavailable response */ }
   }
   const originalOpen = XMLHttpRequest.prototype.open
   const originalSend = XMLHttpRequest.prototype.send

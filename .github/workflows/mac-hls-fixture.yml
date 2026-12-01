@@ -18,6 +18,7 @@ on:
       - tests/native-mac-player/native-ui-smoke-preload.cjs
       - tests/native-web-hls-fixture-session.cjs
       - tests/native-web-hls-resolver.cjs
+      - tests/native-webkit-extractor-contract.cjs
       - tests/native-hls-solver-sandbox.cjs
       - tests/native-loopback-hls-proxy.cjs
       - tests/native-mac-player/electron-loopback-hls-probe.cjs
@@ -60,6 +61,7 @@ jobs:
           node tests/native-loopback-hls-proxy.cjs
           node tests/native-web-hls-fixture-session.cjs
           node tests/native-web-hls-resolver.cjs
+          node tests/native-webkit-extractor-contract.cjs
           node tests/native-hls-solver-sandbox.cjs
           for bare in 0 1; do
             if HLS_FIXTURE_BARE="$bare" NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_PLAYER_PROBE="$RUNNER_TEMP/hls-probe/native/player.node" \
