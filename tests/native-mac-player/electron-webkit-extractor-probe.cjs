@@ -12,7 +12,7 @@ const payload = (videoId, url = manifest) => ({ videoDetails: { videoId }, strea
 const body = obj => JSON.stringify(obj).replaceAll('<', '\\u003c')
 const watchdog = setTimeout(() => { console.error('WebKit fixture timed out'); app.exit(1) }, 45000)
 let server, sentinel
-let subframeRequests = 0, slowRequests = 0, slowResponses = 0, allowedRequests = 0, redirectRequests = 0, deniedRequests = 0
+let subframeRequests = 0, slowRequests = 0, slowResponses = 0, allowedRequests = 0, redirectRequests = 0, deniedRequests = 0, watchRequests = 0, playerRequests = 0
 const cookieSeen = { firstPage: false, firstFetch: false, secondPage: false, secondFetch: false }
 let scenarioUnderTest = 'setup'
 function wait(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
@@ -38,6 +38,7 @@ app.whenReady().then(async () => {
   server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1')
     if (u.pathname === '/youtubei/v1/player') {
+      playerRequests++
       const scenario = u.searchParams.get('scenario')
       const video = u.searchParams.get('v')
       const response = scenario === 'wrong' ? payload(other) : payload(video, scenario === 'second' ? manifest2 : manifest)
@@ -54,6 +55,7 @@ app.whenReady().then(async () => {
     if (u.pathname === '/allowed-hit') { allowedRequests++; res.writeHead(204); res.end(); return }
     if (u.pathname === '/redirect') { redirectRequests++; res.writeHead(302, { Location: blocked }); res.end(); return }
     if (u.pathname !== '/watch') { res.writeHead(404); res.end(); return }
+    watchRequests++
     const scenario = u.searchParams.get('scenario')
     const video = u.searchParams.get('v')
     if (scenario === 'cookie-first' || scenario === 'cookie-second') {
@@ -149,7 +151,7 @@ app.whenReady().then(async () => {
   app.exit(0)
 }).catch(error => {
   // All fixture values are synthetic. Do not print real page/network payloads.
-  console.error(`WebKit fixture failed: ${String(error.message).replace(/\s+/g, ' ')}; scenario=${scenarioUnderTest}; cookies=${JSON.stringify(cookieSeen)}; allowed=${allowedRequests}; redirects=${redirectRequests}; denied=${deniedRequests}; status=${native.snapshot().status}`)
+  console.error(`WebKit fixture failed: ${String(error.message).replace(/\s+/g, ' ')}; scenario=${scenarioUnderTest}; watch=${watchRequests}; player=${playerRequests}; cookies=${JSON.stringify(cookieSeen)}; allowed=${allowedRequests}; redirects=${redirectRequests}; denied=${deniedRequests}; status=${native.snapshot().status}`)
   try { native.stop(); server?.close(); sentinel?.close() } catch {}
   clearTimeout(watchdog); app.exit(1)
 })
