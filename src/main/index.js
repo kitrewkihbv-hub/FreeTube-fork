@@ -1438,8 +1438,14 @@ function runApp() {
     })
   })
 
-  // Experimental and off by default. No renderer-provided native handles,
-  // media URLs, headers or credentials are accepted by this IPC surface.
+  // Experimental and off in standard builds. A separate test bundle may
+  // enable it with a marker in its own Resources; the environment override
+  // is for development/testing. No renderer-provided native handles, media
+  // URLs, headers or credentials are accepted by this IPC surface.
+  function isNativeExperimentEnabled() {
+    if (process.platform !== 'darwin' || !app.isPackaged || process.env.MACTUBE_NATIVE_PLAYER === '0') return false
+    return process.env.MACTUBE_NATIVE_PLAYER === '1' || existsSync(path.join(process.resourcesPath, 'mac-native', 'experiment-enabled.txt'))
+  }
   let nativePlaybackBroker = null
   let nativePlaybackInitializationFailed = false
   function isNativePlayerCaller(event) {
@@ -1451,7 +1457,7 @@ function runApp() {
   }
   function getNativePlaybackBroker() {
     if (nativePlaybackBroker) return nativePlaybackBroker
-    if (nativePlaybackInitializationFailed || process.platform !== 'darwin' || !app.isPackaged || process.env.MACTUBE_NATIVE_PLAYER !== '1') return null
+    if (nativePlaybackInitializationFailed || !isNativeExperimentEnabled()) return null
     try {
       const addonPath = path.join(process.resourcesPath, 'mac-native', 'player.node')
       if (!existsSync(addonPath)) return null
@@ -1475,7 +1481,7 @@ function runApp() {
   }
   ipcMain.handle(IpcChannels.NATIVE_PLAYER_AVAILABLE, event => {
     if (!isNativePlayerCaller(event)) return 'off'
-    if (process.platform !== 'darwin' || !app.isPackaged || process.env.MACTUBE_NATIVE_PLAYER !== '1') return 'off'
+    if (!isNativeExperimentEnabled()) return 'off'
     return getNativePlaybackBroker() ? 'available' : 'unavailable'
   })
   ipcMain.handle(IpcChannels.NATIVE_PLAYER_START, (event, videoId, frame) => {

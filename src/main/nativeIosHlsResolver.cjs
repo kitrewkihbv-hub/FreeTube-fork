@@ -2,7 +2,7 @@
 // Based on the *primary* anonymous iOS request in SmartTubeIOS revision
 // 6bd85d39ab9458b3dc2582597dc7ed10c2fd8dce (GPL-3.0). This does not include
 // its BotGuard provider, WKWebView/session handling, native player, or retries.
-// It is not wired into the app yet and is not proof of live compatibility.
+// It is used only by the opt-in experiment, not proof of live compatibility.
 const IOS_VERSION = '21.26.4'
 const PUBLIC_API_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8'
 const PLAYER_URL = `https://youtubei.googleapis.com/youtubei/v1/player?key=${PUBLIC_API_KEY}`

@@ -1,4 +1,4 @@
-// Experimental macOS AVPlayer addon. Not wired into the app or released.
+// Experimental macOS AVPlayer addon, compiled only for opt-in builds.
 // Only main-process code may access the addon; renderer-provided pointers and
 // URLs must never be passed to it. URL validation here is defense in depth.
 // MACTUBE_NATIVE_TEST adds synthetic local fixtures for offline CI only and is

@@ -17,6 +17,17 @@ if (platform === 'darwin') {
     arch = Arch.arm64
   }
 
+  const nativeTestBuild = process.env.MACTUBE_NATIVE_TEST_BUILD === '1'
+  if (nativeTestBuild && process.env.MACTUBE_NATIVE_PLAYER !== '1') throw new Error('Native test build requires the native player')
+  if (nativeTestBuild) {
+    // Keep the experimental app visibly separate from the normal MacTube app.
+    // It still shares FreeTube data and the single-instance lock.
+    config.productName = 'MacTube Native Test'
+    // electron-builder expands these placeholders, not JavaScript.
+    // eslint-disable-next-line no-template-curly-in-string
+    config.artifactName = 'MacTube-Native-Test-${version}-${arch}.${ext}'
+    config.extraResources.push({ from: '_scripts/native-player-experiment-marker.txt', to: 'mac-native/experiment-enabled.txt' })
+  }
   if (process.env.MACTUBE_NATIVE_PLAYER === '1') {
     const nativeArch = arch === Arch.arm64 ? 'arm64' : 'x64'
     const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')

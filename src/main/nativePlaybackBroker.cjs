@@ -1,4 +1,4 @@
-// Experimental only: not registered with Electron IPC or included in releases.
+// Experimental only: reached through guarded opt-in Electron IPC.
 // Owns one native view for the lifetime of one trusted top-level app document.
 // Renderer messages may contain a video ID and geometry, never a native pointer
 // or media URL. The Electron wiring must supply isAppUrl and windowForSender.
