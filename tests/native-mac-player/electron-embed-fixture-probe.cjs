@@ -92,12 +92,13 @@ app.whenReady().then(async () => {
   // Test-only session and guarded existing broker: renderer can supply a
   // video ID and geometry, never the fixture ports, URL or native handle.
   // This proves IPC plumbing only, not a production embed integration.
-  let brokerStarts = 0
+  let brokerStarts = 0, delayStart = false, releaseStart
   const session = {
     async start(videoId, handle, frame) {
       assert.equal(videoId, 'abcdefghijk'); brokerStarts++
       native.attach(handle); native.setFrame(frame.x, frame.y, frame.width, frame.height)
       native.start(fixture.address().port, embedServer.address().port)
+      if (delayStart) await new Promise(resolve => { releaseStart = resolve })
       return { status: 'source-set' } // Set, not a playback-ready claim.
     },
     stop() { native.destroy() }
@@ -129,6 +130,15 @@ app.whenReady().then(async () => {
   await call('window.nativeEmbedSmoke.unmount()')
   await waitFor(() => native.snapshot() === 'idle', 'Vue component teardown')
   assert.deepEqual(await call(`window.ftElectron.controlNativePlayer('frame', ${rect})`), { status: 'denied' })
+  delayStart = true
+  await call('window.nativeEmbedSmoke.mount()')
+  await waitFor(() => brokerStarts === 3 && typeof releaseStart === 'function', 'pending Vue start')
+  await call('window.nativeEmbedSmoke.unmount()')
+  await waitFor(() => native.snapshot() === 'idle', 'pending Vue start stopped')
+  releaseStart()
+  await new Promise(resolve => setTimeout(resolve, 500))
+  assert.equal(native.snapshot(), 'idle', 'late start cannot revive a destroyed surface')
+  assert.deepEqual(await call('window.nativeEmbedSmoke.events'), ['source-set'], 'late start emits no success or error after unmount')
   assert.equal(forbidden, 0)
   fixture.close(); embedServer.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
   console.log('Offline visible WebKit embedded media, geometry, isolation and cancellation fixture passed')
