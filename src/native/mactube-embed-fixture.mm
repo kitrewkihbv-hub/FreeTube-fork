@@ -1,6 +1,6 @@
 // Offline-only visible WKWebView embed surface experiment. This is NOT a
 // YouTube player, an app integration, or a production network sandbox. The
-// only permitted destination is an explicitly supplied loopback fixture port.
+// only permitted destinations are two explicitly supplied loopback fixture ports.
 #if !defined(MACTUBE_EMBED_FIXTURE_TEST)
 #error This addon is restricted to offline fixture builds
 #endif
@@ -17,9 +17,10 @@
 @property(nonatomic, copy) NSString *ruleID;
 @property(nonatomic, copy) NSString *status;
 @property(nonatomic) NSInteger port;
+@property(nonatomic) NSInteger embedPort;
 @property(nonatomic) NSUInteger generation;
 - (BOOL)attach:(NSView *)parent;
-- (void)start:(NSInteger)port;
+- (void)start:(NSInteger)port embedPort:(NSInteger)embedPort;
 - (BOOL)frameX:(double)x y:(double)y width:(double)width height:(double)height;
 - (void)destroy;
 @end
@@ -40,7 +41,7 @@
   if (store && identifier) [store removeContentRuleListForIdentifier:identifier completionHandler:^(__unused NSError *error) {
     [[NSFileManager defaultManager] removeItemAtURL:dir error:nil];
   }];
-  self.port = 0;
+  self.port = 0; self.embedPort = 0;
   self.status = @"idle";
 }
 - (BOOL)attach:(NSView *)parent {
@@ -69,17 +70,19 @@
   if (!self.webView.hidden) self.webView.frame = target;
   return !self.webView.hidden;
 }
-- (void)start:(NSInteger)port {
+- (void)start:(NSInteger)port embedPort:(NSInteger)embedPort {
   if (![self.status isEqualToString:@"attached"]) return;
   self.status = @"preparing";
-  self.port = port;
+  self.port = port; self.embedPort = embedPort;
   NSUInteger generation = self.generation;
   NSString *identifier = [NSString stringWithFormat:@"mactube-embed-fixture-%@", NSUUID.UUID.UUIDString];
   NSURL *directory = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:identifier] isDirectory:YES];
   NSString *filter = [NSString stringWithFormat:@"^http://127[.]0[.]0[.]1:%ld/", (long)port];
+  NSString *embedFilter = [NSString stringWithFormat:@"^http://127[.]0[.]0[.]1:%ld/", (long)embedPort];
   NSArray *rules = @[
     @{ @"trigger": @{ @"url-filter": @".*" }, @"action": @{ @"type": @"block" } },
-    @{ @"trigger": @{ @"url-filter": filter }, @"action": @{ @"type": @"ignore-previous-rules" } }
+    @{ @"trigger": @{ @"url-filter": filter }, @"action": @{ @"type": @"ignore-previous-rules" } },
+    @{ @"trigger": @{ @"url-filter": embedFilter }, @"action": @{ @"type": @"ignore-previous-rules" } }
   ];
   NSData *data = [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil];
   NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
@@ -108,8 +111,9 @@
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
   NSURLComponents *url = action.request.URL ? [NSURLComponents componentsWithURL:action.request.URL resolvingAgainstBaseURL:NO] : nil;
+  NSInteger expectedPort = action.targetFrame.isMainFrame ? self.port : self.embedPort;
   BOOL origin = webView == self.webView && action.targetFrame && url && [url.scheme isEqualToString:@"http"] &&
-    [url.host isEqualToString:@"127.0.0.1"] && url.port.integerValue == self.port && !url.user && !url.password && !url.query && !url.fragment;
+    [url.host isEqualToString:@"127.0.0.1"] && url.port.integerValue == expectedPort && !url.user && !url.password && !url.query && !url.fragment;
   BOOL path = action.targetFrame.isMainFrame ? [url.path isEqualToString:@"/watch"] : [url.path isEqualToString:@"/embed"];
   decisionHandler(origin && path ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
 }
@@ -120,7 +124,7 @@
   NSURLComponents *url = message.frameInfo.request.URL ? [NSURLComponents componentsWithURL:message.frameInfo.request.URL resolvingAgainstBaseURL:NO] : nil;
   WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
   if (message.webView != self.webView || message.frameInfo.isMainFrame || ![message.name isEqualToString:@"fixture"] ||
-      ![origin.protocol isEqualToString:@"http"] || ![origin.host isEqualToString:@"127.0.0.1"] || origin.port != self.port ||
+      ![origin.protocol isEqualToString:@"http"] || ![origin.host isEqualToString:@"127.0.0.1"] || origin.port != self.embedPort ||
       ![url.path isEqualToString:@"/embed"] || ![message.body isKindOfClass:[NSString class]]) return;
   if ([message.body isEqualToString:@"playing"]) self.status = @"playing";
   else if ([message.body isEqualToString:@"paused"] && [self.status isEqualToString:@"playing"]) self.status = @"paused";
@@ -152,10 +156,13 @@ static napi_value setFrame(napi_env env, napi_callback_info info) {
 }
 static napi_value start(napi_env env, napi_callback_info info) {
   if (!thread(env)) return nullptr;
-  size_t argc = 1; napi_value args[1]; napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-  double port;
-  if (argc != 1 || napi_get_value_double(env, args[0], &port) != napi_ok || !std::isfinite(port) || std::floor(port) != port || port < 1 || port > 65535 || ![fixture.status isEqualToString:@"attached"]) return error(env, "Invalid fixture port or state");
-  [fixture start:(NSInteger)port]; return done(env);
+  size_t argc = 2; napi_value args[2]; napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+  double port, embedPort;
+  if (argc != 2 || napi_get_value_double(env, args[0], &port) != napi_ok || napi_get_value_double(env, args[1], &embedPort) != napi_ok ||
+      !std::isfinite(port) || std::floor(port) != port || port < 1 || port > 65535 ||
+      !std::isfinite(embedPort) || std::floor(embedPort) != embedPort || embedPort < 1 || embedPort > 65535 || port == embedPort ||
+      ![fixture.status isEqualToString:@"attached"]) return error(env, "Invalid fixture port or state");
+  [fixture start:(NSInteger)port embedPort:(NSInteger)embedPort]; return done(env);
 }
 static napi_value snapshot(napi_env env, napi_callback_info info) {
   if (!thread(env)) return nullptr;
