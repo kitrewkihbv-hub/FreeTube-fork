@@ -37,12 +37,15 @@ const uris = text => [...text.matchAll(/http:\/\/127\.0\.0\.1:[^"\s]+/g)].map(ma
 async function main() {
   assert.throws(() => createLoopbackHlsProxy({ rootUrl: 'https://evil.test/x', fetch: fakeFetch }))
   assert.equal(parseContentRange('bytes 0-3/10', parseRange('bytes=0-8')), null)
+  assert.equal(parseContentRange('bytes 0-3/10', parseRange('bytes=0-')), null)
   assert.equal(parseContentRange('bytes 0-3/4', parseRange('bytes=0-8')).length, 4)
+  assert.equal(parseContentRange('bytes 0-3/4', parseRange('bytes=0-')).length, 4)
   const proxy = createLoopbackHlsProxy({ rootUrl: root, mapping: { unsolved: 'abc', solved: 'xyz' }, fetch: fakeFetch })
   const address = await proxy.start()
   const master = await get(address)
   assert.equal(master.status, 200)
   assert(!master.body.includes('googlevideo'))
+  assert.equal((await get(address)).body, master.body, 'playlist refresh reuses opaque routes')
   const [audioUrl, videoUrl] = uris(master.body)
   const video = await get(videoUrl)
   const [init, segment] = uris(video.body)
@@ -67,6 +70,19 @@ async function main() {
   const redirectUrl = await badRedirect.start()
   assert.equal((await get(redirectUrl)).status, 502)
   badRedirect.stop()
+  // Repeated refreshes must not consume new route entries; allocation is
+  // transactional if a later URI exceeds the cap or is rejected.
+  let bigPlaylist = '#EXTM3U\n' + Array.from({ length: 4095 }, (_, i) => `segment-${i}.mp4`).join('\n') + '\n'
+  const capped = createLoopbackHlsProxy({ rootUrl: root, fetch: async () => new Response(bigPlaylist) })
+  const capUrl = await capped.start()
+  const first = await get(capUrl)
+  assert.equal(first.status, 200)
+  assert.equal((await get(capUrl)).body, first.body)
+  bigPlaylist += 'one-more.mp4\n'
+  assert.equal((await get(capUrl)).status, 502)
+  bigPlaylist = '#EXTM3U\nsegment-0.mp4\n'
+  assert.equal((await get(capUrl)).status, 200)
+  capped.stop()
   let notifyStarted, fetchSignal
   const started = new Promise(resolve => { notifyStarted = resolve })
   const hanging = createLoopbackHlsProxy({ rootUrl: root, fetch: (_url, options) => {

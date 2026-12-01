@@ -52,7 +52,7 @@ function parseContentRange(value, range) {
   if (!match) return null
   const [start, end, total] = match.slice(1).map(Number)
   if (![start, end, total].every(Number.isSafeInteger) || start !== range.start || end < start || total <= end ||
-      (range.end !== null && (end > range.end || (end < range.end && end !== total - 1))) || end - start + 1 > MAX_MEDIA) return null
+      (range.end === null ? end !== total - 1 : (end > range.end || (end < range.end && end !== total - 1))) || end - start + 1 > MAX_MEDIA) return null
   return { start, end, total, length: end - start + 1 }
 }
 async function readText(response, limit, signal) {
@@ -86,21 +86,29 @@ function createLoopbackHlsProxy({ rootUrl, mapping = null, fetch: request }) {
   }
   // Copy caller state so a later mutation cannot alter a registered route.
   mapping = mapping ? { unsolved: mapping.unsolved, solved: mapping.solved } : null
-  const token = opaque(), routes = new Map(), controllers = new Set()
+  const token = opaque(), routes = new Map(), routeIds = new Map(), controllers = new Set()
   let server, port, started = false, stopped = false, active = 0
   const urlFor = (id, kind) => `http://127.0.0.1:${port}/v1/${token}/${id}/${kind === 'playlist' ? 'index.m3u8' : 'resource.mp4'}`
   function addRoute(target, kind, staged) {
     const url = validTarget(target)
-    if (!url || routes.size + staged.length >= MAX_ROUTES) throw Error('invalid resource')
+    if (!url) throw Error('invalid resource')
+    const mapped = mapN(url, mapping).href
+    const key = `${kind}\0${mapped}`
+    const existing = routeIds.get(key) || staged.get(key)?.id
+    if (existing) return urlFor(existing, kind)
+    if (routes.size + staged.size >= MAX_ROUTES) throw Error('too many resources')
     const id = opaque()
-    staged.push([id, { url: mapN(url, mapping).href, kind }])
+    staged.set(key, { id, resource: { url: mapped, kind } })
     return urlFor(id, kind)
+  }
+  function commitRoutes(staged) {
+    for (const [key, { id, resource }] of staged) { routeIds.set(key, id); routes.set(id, resource) }
   }
   function rewrite(master, base) {
     if (typeof master !== 'string' || Buffer.byteLength(master, 'utf8') > MAX_PLAYLIST) throw Error('invalid playlist')
     const lines = master.split(/\r?\n/)
     if (lines[0]?.trim() !== '#EXTM3U' || lines.length > 20000) throw Error('invalid playlist')
-    const staged = []
+    const staged = new Map()
     let variantNext = false
     const output = lines.map(raw => {
       const line = raw.trim()
@@ -131,7 +139,7 @@ function createLoopbackHlsProxy({ rootUrl, mapping = null, fetch: request }) {
       return raw
     })
     if (variantNext || stopped) throw Error('invalid playlist')
-    for (const [id, resource] of staged) routes.set(id, resource)
+    commitRoutes(staged)
     return output.join('\n')
   }
   async function serve(req, res) {
@@ -197,16 +205,16 @@ function createLoopbackHlsProxy({ rootUrl, mapping = null, fetch: request }) {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
     if (stopped) { server.close(); throw Error('HLS proxy unavailable') }
     port = server.address().port
-    const staged = []
+    const staged = new Map()
     const root = addRoute(rootUrl, 'playlist', staged)
-    for (const [id, resource] of staged) routes.set(id, resource)
+    commitRoutes(staged)
     return root
   }
   function stop() {
     if (stopped) return
     stopped = true
     for (const controller of controllers) controller.abort()
-    controllers.clear(); routes.clear()
+    controllers.clear(); routes.clear(); routeIds.clear()
     server?.close()
     server?.closeAllConnections?.()
   }
