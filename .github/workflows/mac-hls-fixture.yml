@@ -25,6 +25,7 @@ on:
       - tests/native-hls-transport-tls.cjs
       - tests/native-loopback-hls-proxy.cjs
       - tests/native-mac-player/electron-loopback-hls-probe.cjs
+      - tests/native-mac-player/electron-experimental-loopback-probe.cjs
       - tests/native-mac-player/electron-webkit-hls-probe.cjs
       - tests/native-mac-player/electron-webkit-extractor-probe.cjs
 permissions: {}
@@ -58,6 +59,12 @@ jobs:
             echo "::error::${detail:-WebKit extraction fixture failed without diagnostic}"
             exit 1
           fi
+          # Compile separately without fixture exports; this is not packaged.
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_HLS_LOOPBACK_EXPERIMENT=1 \
+            -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
+            src/native/mactube-player.mm -o "$RUNNER_TEMP/hls-probe/native/experiment.node"
+          NODE_PATH="$RUNNER_TEMP/hls-probe/node_modules" NATIVE_PLAYER_EXPERIMENT="$RUNNER_TEMP/hls-probe/native/experiment.node" \
+            "$RUNNER_TEMP/hls-probe/node_modules/.bin/electron" tests/native-mac-player/electron-experimental-loopback-probe.cjs
           xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_player -DMACTUBE_NATIVE_TEST=1 -DMACTUBE_HLS_PROXY_TEST=1 -DMACTUBE_HLS_LOOPBACK_EXPERIMENT=1 \
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             src/native/mactube-player.mm -o "$RUNNER_TEMP/hls-probe/native/player.node"
