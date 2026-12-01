@@ -6,7 +6,6 @@ import {
 } from 'electron'
 import path from 'path'
 import cp from 'child_process'
-import { createRequire } from 'node:module'
 
 import {
   IpcChannels,
@@ -1469,8 +1468,10 @@ function runApp() {
       const addonPath = path.join(process.resourcesPath, 'mac-native', 'player.node')
       if (!existsSync(addonPath)) return null
       // Resolve exactly one binary from our own Resources, not a renderer path.
-      const loadNative = createRequire(path.join(process.resourcesPath, 'native-loader.cjs'))
-      const native = loadNative(addonPath)
+      // Webpack must leave this as Node's native require; createRequire with a
+      // dynamic argument is transformed into undefined by its parser.
+      // eslint-disable-next-line no-undef
+      const native = __non_webpack_require__(addonPath)
       // In-memory partition, with cookies omitted and redirects rejected by the
       // resolver. The account and proof sessions are never passed to it.
       const isolatedSession = session.fromPartition('native-ios-player-experiment', { cache: false })
@@ -1492,9 +1493,13 @@ function runApp() {
     try {
       const addonPath = path.join(process.resourcesPath, 'mac-native', 'embed.node')
       if (!existsSync(addonPath)) return null
-      const loadNative = createRequire(path.join(process.resourcesPath, 'native-loader.cjs'))
-      nativeEmbedBroker = createNativeEmbedRuntime({ native: loadNative(addonPath), isAppUrl: isFreeTubeUrl,
-        windowForSender: sender => BrowserWindow.fromWebContents(sender) })
+      // eslint-disable-next-line no-undef
+      const native = __non_webpack_require__(addonPath)
+      nativeEmbedBroker = createNativeEmbedRuntime({
+        native,
+        isAppUrl: isFreeTubeUrl,
+        windowForSender: sender => BrowserWindow.fromWebContents(sender)
+      })
       return nativeEmbedBroker
     } catch {
       nativeEmbedInitializationFailed = true

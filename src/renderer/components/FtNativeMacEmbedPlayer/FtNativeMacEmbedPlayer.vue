@@ -6,8 +6,7 @@
 </template>
 
 <script setup>
-// Unshipped embed surface experiment. This component is not imported by the
-// Watch page and its bridge methods exist only in the offline fixture preload.
+// Embed surface for the separately marked test app and offline fixture only.
 // Playback controls belong to the embedded player, not this component. Starting
 // the native view does not mean that its remote media has loaded or is playing.
 import { nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from 'vue'

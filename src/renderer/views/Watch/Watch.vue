@@ -119,7 +119,7 @@
           </p>
         </section>
         <p v-if="nativePlaybackExperimental && !isLoading && !errorMessage">
-          {{ $t(nativeEmbedExperimental ? 'Video.Native embed experiment label' : 'Video.Native experiment label') }}
+          {{ nativeEmbedExperimental ? $t('Video.Native embed experiment label') : $t('Video.Native experiment label') }}
         </p>
         <ft-native-mac-embed-player
           v-if="nativePlaybackExperimental && nativeEmbedExperimental && !isLoading && !errorMessage"

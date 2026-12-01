@@ -29,8 +29,9 @@ async function run() {
     const { ctx, calls } = await exercise(mode)
     assert.ok(!calls.includes('local') && !calls.includes('invidious'), 'experiment never starts old source cycling')
     assert.equal(ctx.isLoading, false)
-    assert.equal(ctx.nativePlaybackExperimental, mode === 'available')
-    assert.equal(ctx.errorMessage, mode === 'available' ? null : 'Video.Native experiment unavailable')
+    assert.equal(ctx.nativePlaybackExperimental, mode === 'available' || mode === 'embed')
+    assert.equal(ctx.nativeEmbedExperimental, mode === 'embed')
+    assert.equal(ctx.errorMessage, mode === 'available' || mode === 'embed' ? null : 'Video.Native experiment unavailable')
   }
   assert.ok((await exercise('off')).calls.includes('local'))
   assert.ok((await exercise('off', 'invidious')).calls.includes('invidious'))

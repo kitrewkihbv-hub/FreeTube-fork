@@ -15,6 +15,7 @@ on:
       - src/renderer/views/Watch/**
       - src/main/index.js
       - src/preload/interface.js
+      - tests/native-mac-player/native-mac-bundled-loader.cjs
 permissions: {}
 jobs:
   package-smoke:
@@ -39,6 +40,7 @@ jobs:
           pnpm run lint
           for test in tests/*.cjs; do node "$test"; done
           pnpm run pack
+          node tests/native-mac-player/native-mac-bundled-loader.cjs dist/main.js
       - name: Package both marked embed test applications
         run: |
           set -euo pipefail
