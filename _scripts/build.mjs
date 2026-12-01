@@ -35,6 +35,7 @@ if (platform === 'darwin') {
     if (compiled.error) throw compiled.error
     if (compiled.status !== 0) throw new Error('Optional native player build failed')
     config.extraResources.push({ from: path.join(root, 'build/native', nativeArch, 'player.node'), to: 'mac-native/player.node' })
+    config.extraResources.push({ from: path.join(root, 'src/native/licenses'), to: 'mac-native/licenses' })
   }
   // CI can inspect the opt-in app bundle without publishing a release.
   const nativePackageSmoke = process.env.MACTUBE_NATIVE_PACKAGE_SMOKE === '1'

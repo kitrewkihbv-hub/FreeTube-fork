@@ -1,0 +1,15 @@
+The optional MacTube native-player experiment is based in part on the primary
+anonymous iOS player-request shape and HLS player headers from SmartTubeIOS.
+
+Source: https://github.com/milika/SmartTubeIOS
+Revision: 6bd85d39ab9458b3dc2582597dc7ed10c2fd8dce
+SmartTubeIOS is licensed under the GNU General Public License, version 3.
+The GPL version 3 license text is provided as SmartTubeIOS-GPL-3.0.txt.
+
+The experiment is an independent, partial implementation. It does not include
+SmartTubeIOS's WebKit extractor, BotGuard provider, account handling, or retry
+strategies. No claim is made that it matches the method used for any particular
+video in the user's installed SmartTube application.
+
+MacTube source, including the experiment and its changes, is available at
+https://github.com/kitrewkihbv-hub/FreeTube-fork/tree/arena/64591193-freetube-with-account
