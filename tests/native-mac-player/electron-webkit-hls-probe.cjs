@@ -8,6 +8,7 @@ const path = require('node:path')
 const { app, BrowserWindow, session: electronSession } = require('electron')
 const { createNativeSingleSourceSession } = require('../../src/main/nativeSingleSourceSession.cjs')
 const { solveHlsN } = require('../../src/main/nativeHlsNSolver.cjs')
+const { resolveWebKitHls, playerScriptUrl } = require('../../src/main/nativeWebHlsResolver.cjs')
 const { createSandboxedHlsSolver } = require('../../src/main/nativeHlsSolverSandbox.cjs')
 const webkit = require(path.resolve(process.env.NATIVE_WEBKIT_PROBE))
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
@@ -40,7 +41,7 @@ app.whenReady().then(async () => {
     const u = new URL(req.url, 'http://127.0.0.1')
     if (u.pathname === '/watch') {
       res.writeHead(200, { 'Content-Type': 'text/html' })
-      res.end('<script>fetch("/youtubei/v1/player",{method:"POST"}).catch(()=>{})</script>')
+      res.end('<script>window.ytcfg={get:()=>"https://www.youtube.com/s/player/deadbeef/player_es6/base.js"};fetch("/youtubei/v1/player",{method:"POST"}).catch(()=>{})</script>')
     } else if (u.pathname === '/youtubei/v1/player') {
       playerRequests++
       res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -74,22 +75,36 @@ app.whenReady().then(async () => {
   const base = `http://127.0.0.1:${server.address().port}`
   win = new BrowserWindow({ show: true, width: 640, height: 360, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
   await win.loadURL('data:text/html,<html><body>Offline WebKit to AVPlayer</body></html>')
-  let loads = 0, extractionGeneration = 0, mapping = null
+  let loads = 0, extractionGeneration = 0, resolverRequests = 0, mapping = null
   sandboxSolver = createSandboxedHlsSolver({ BrowserWindow, session: electronSession, scripts: solverScripts })
   const session = createNativeSingleSourceSession({
     resolve: async (videoId, { signal }) => {
       const generation = ++extractionGeneration
-      webkit.start(videoId, `${base}/watch?v=${videoId}`)
-      try {
-        await waitFor(() => signal.aborted || webkit.snapshot().status !== 'waiting', 'extract')
-        if (signal.aborted) throw Error('cancelled')
-        const result = webkit.snapshot()
-        if (result.status !== 'found') throw Error('fixture unavailable')
-        const solution = await solveHlsN({ master, masterUrl: result.manifestUrl, playerScript: fakePlayer, solve: sandboxSolver.solve, signal })
-        if (solution.status !== 'solved' || signal.aborted || generation !== extractionGeneration) throw Error('synthetic n challenge unavailable')
-        mapping = solution
-        return { manifestUrl: result.manifestUrl }
-      } finally { if (generation === extractionGeneration) webkit.stop() }
+      const result = await resolveWebKitHls(videoId, {
+        signal, solve: sandboxSolver.solve,
+        extract: async (_videoId, options) => {
+          webkit.start(videoId, `${base}/watch?v=${videoId}`)
+          try {
+            await waitFor(() => options.signal.aborted || webkit.snapshot().status !== 'waiting', 'extract')
+            if (options.signal.aborted) throw Error('cancelled')
+            const candidate = webkit.snapshot()
+            if (candidate.status !== 'found') throw Error('fixture unavailable')
+            return candidate
+          } finally { if (generation === extractionGeneration) webkit.stop() }
+        },
+        // Never contact the real domains: the fake signed manifest and player
+        // script are mapped to deterministic in-memory fixture responses.
+        fetch: async (url, options) => {
+          resolverRequests++
+          assert.equal(options.credentials, 'omit'); assert.equal(options.redirect, 'error')
+          if (url === fakeManifest) return new Response(master)
+          if (url === playerScriptUrl('deadbeef')) return new Response(fakePlayer)
+          throw Error('unexpected synthetic request')
+        }
+      })
+      if (result.status !== 'source-ready' || !result.mapping || signal.aborted || generation !== extractionGeneration) throw Error('synthetic HLS resolution unavailable')
+      mapping = result.mapping
+      return { manifestUrl: result.manifestUrl }
     },
     adapter: {
       attach: (handle, frame) => { const ok = native.attach(handle); native.setFrame(frame.x, frame.y, frame.width, frame.height); return ok },
@@ -98,7 +113,7 @@ app.whenReady().then(async () => {
     }
   })
   assert.deepEqual(await session.start(id, win.getNativeWindowHandle(), { x: 20, y: 20, width: 320, height: 180 }), { status: 'source-set' })
-  assert.equal(loads, 1); assert.equal(playerRequests, 1)
+  assert.equal(loads, 1); assert.equal(playerRequests, 1); assert.equal(resolverRequests, 2)
   await waitFor(() => native.snapshot().status === 1, 'player ready')
   await waitFor(() => native.snapshot().seconds > 1, 'player advancing')
   await waitFor(() => native.hasDecodedFrame(), 'decoded frame')

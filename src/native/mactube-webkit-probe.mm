@@ -15,6 +15,11 @@ static bool validID(NSString *value) {
   NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
   return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
 }
+static bool validPlayerID(NSString *value) {
+  if (![value isKindOfClass:[NSString class]] || value.length < 8 || value.length > 16) return false;
+  NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+  return [value rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
 static bool validManifest(NSString *value) {
   if (![value isKindOfClass:[NSString class]] || value.length == 0 || value.length > 16000) return false;
   NSURLComponents *url = [NSURLComponents componentsWithString:value];
@@ -31,6 +36,7 @@ static bool validManifest(NSString *value) {
 @property(nonatomic, strong) WKWebsiteDataStore *store;
 @property(nonatomic, copy) NSString *videoId;
 @property(nonatomic, copy) NSString *manifest;
+@property(nonatomic, copy) NSString *playerId;
 @property(nonatomic, copy) NSString *status;
 @property(nonatomic) NSInteger port;
 @property(nonatomic) NSUInteger generation;
@@ -62,6 +68,7 @@ static bool validManifest(NSString *value) {
   self.webView = nil;
   self.videoId = nil;
   self.manifest = nil;
+  self.playerId = nil;
   self.status = @"idle";
 }
 - (BOOL)start:(NSString *)videoId fixture:(NSString *)fixture {
@@ -115,6 +122,7 @@ static bool validManifest(NSString *value) {
   NSDictionary *body = (NSDictionary *)message.body;
   if (![body[@"videoId"] isKindOfClass:[NSString class]] || ![body[@"videoId"] isEqualToString:self.videoId] || !validManifest(body[@"manifestUrl"])) return;
   self.manifest = body[@"manifestUrl"];
+  self.playerId = validPlayerID(body[@"playerId"]) ? body[@"playerId"] : nil;
   self.status = @"found";
 }
 @end
@@ -147,6 +155,10 @@ static napi_value snapshot(napi_env env, napi_callback_info) {
   if ([probe.status isEqualToString:@"found"] && probe.manifest) {
     napi_value manifest; napi_create_string_utf8(env, probe.manifest.UTF8String, NAPI_AUTO_LENGTH, &manifest);
     napi_set_named_property(env, result, "manifestUrl", manifest);
+    if (probe.playerId) {
+      napi_value playerId; napi_create_string_utf8(env, probe.playerId.UTF8String, NAPI_AUTO_LENGTH, &playerId);
+      napi_set_named_property(env, result, "playerId", playerId);
+    }
   }
   return result;
 }

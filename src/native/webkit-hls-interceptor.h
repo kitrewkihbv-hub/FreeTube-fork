@@ -32,6 +32,23 @@ static const char kWebKitHlsInterceptor[] = R"MACTUBE_JS(
         /^\/api\/manifest\/hls_(playlist|variant)\//.test(url.pathname)
     } catch { return false }
   }
+  const playerId = () => {
+    try {
+      const candidates = []
+      if (window.ytcfg && typeof window.ytcfg.get === 'function') {
+        candidates.push(window.ytcfg.get('PLAYER_JS_URL'), window.ytcfg.get('jsUrl'))
+      }
+      for (const script of document.querySelectorAll('script[src]')) candidates.push(script.src)
+      for (const candidate of candidates) {
+        if (typeof candidate !== 'string' || !candidate) continue
+        const url = new URL(candidate, 'https://www.youtube.com/')
+        if (url.protocol !== 'https:' || url.hostname !== 'www.youtube.com' || url.port || url.username || url.password) continue
+        const match = url.pathname.match(/^\/s\/player\/([a-f0-9]{8,16})\//)
+        if (match) return match[1]
+      }
+    } catch { /* player version not yet available */ }
+    return null
+  }
   const inspect = (value, requestedId) => {
     try {
       if (sent || !requestedId || pageId() !== requestedId) return
@@ -39,7 +56,7 @@ static const char kWebKitHlsInterceptor[] = R"MACTUBE_JS(
       const url = data && data.streamingData && data.streamingData.hlsManifestUrl
       if (!data || !data.videoDetails || data.videoDetails.videoId !== requestedId || !trustedHls(url)) return
       sent = true
-      window.webkit.messageHandlers.mactubeHls.postMessage({ videoId: requestedId, manifestUrl: url })
+      window.webkit.messageHandlers.mactubeHls.postMessage({ videoId: requestedId, manifestUrl: url, playerId: playerId() })
     } catch { /* malformed or unavailable response */ }
   }
   const originalOpen = XMLHttpRequest.prototype.open

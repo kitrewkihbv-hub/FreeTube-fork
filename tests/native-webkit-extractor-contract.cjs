@@ -30,7 +30,7 @@ function makeContext() {
     webkit: { messageHandlers: { mactubeHls: { postMessage: value => messages.push(value) } } },
     fetch: () => hold ? new Promise(resolve => { fetchFinish = resolve }) : Promise.resolve(new Response(responseBody))
   }
-  const document = { addEventListener: (event, callback) => { handlers[event] = callback } }
+  const document = { addEventListener: (event, callback) => { handlers[event] = callback }, querySelectorAll: () => [] }
   const context = { location, window, document, XMLHttpRequest: XHR, URL, TextDecoder, Response }
   vm.runInNewContext(source, context)
   return { window, location, handlers, XHR, messages, setResponse: value => { responseBody = value }, hold: () => { hold = true }, finish: () => fetchFinish(new Response(responseBody)) }
@@ -41,6 +41,13 @@ async function test() {
     const f = makeContext()
     await f.window.fetch('/youtubei/v1/player'); await settle()
     assert.equal(f.messages.length, 1); assert.equal(f.messages[0].videoId, id); assert.equal(f.messages[0].manifestUrl, manifest)
+    assert.equal(f.messages[0].playerId, null)
+  }
+  {
+    const f = makeContext(); f.window.ytcfg = { get: () => 'https://www.youtube.com/s/player/deadbeef/player_es6/base.js' }
+    await f.window.fetch('/youtubei/v1/player'); await settle(); assert.equal(f.messages[0].playerId, 'deadbeef')
+    const g = makeContext(); g.window.ytcfg = { get: () => 'https://www.youtube.com.evil.invalid/s/player/deadbeef/base.js' }
+    await g.window.fetch('/youtubei/v1/player'); await settle(); assert.equal(g.messages[0].playerId, null)
   }
   {
     const f = makeContext()

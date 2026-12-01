@@ -18,10 +18,10 @@ async function waitUntil(predicate) {
   for (let i = 0; i < 50; i++) { if (predicate()) return; await wait(50) }
   throw Error('A fixture request did not start')
 }
-async function found(expected) {
+async function found(expected, playerId) {
   for (let i = 0; i < 100; i++) {
     const result = native.snapshot()
-    if (result.status === 'found') { assert.equal(result.manifestUrl, expected); return }
+    if (result.status === 'found') { assert.equal(result.manifestUrl, expected); if (playerId) assert.equal(result.playerId, playerId); return }
     assert.equal(result.status, 'waiting')
     await wait(50)
   }
@@ -45,7 +45,7 @@ app.whenReady().then(async () => {
     const video = u.searchParams.get('v')
     let script = ''
     if (scenario === 'fetch' || scenario === 'second' || scenario === 'slow') {
-      script = `fetch('/youtubei/v1/player?scenario=${scenario}&v=${video}', {method:'POST'}).catch(()=>{})`
+      script = `${scenario === 'fetch' ? 'window.ytcfg={get:()=>"https://www.youtube.com/s/player/deadbeef/player_es6/base.js"};' : ''}fetch('/youtubei/v1/player?scenario=${scenario}&v=${video}', {method:'POST'}).catch(()=>{})`
     } else if (scenario === 'xhr') {
       script = `let x=new XMLHttpRequest();x.open('POST','/youtubei/v1/player?v=${video}');x.send()`
     } else if (scenario === 'initial') {
@@ -71,7 +71,7 @@ app.whenReady().then(async () => {
   assert.throws(() => native.start(id, `http://127.0.0.1:${port}/watch?v=${id}&v=${id}`), /Invalid offline fixture/)
   for (const scenario of ['fetch', 'xhr', 'initial']) {
     native.start(id, fixture(scenario))
-    await found(manifest)
+    await found(manifest, scenario === 'fetch' ? 'deadbeef' : null)
     native.stop(); assert.deepEqual(native.snapshot(), { status: 'idle' })
   }
   for (const scenario of ['wrong', 'untrusted', 'subframe']) {
