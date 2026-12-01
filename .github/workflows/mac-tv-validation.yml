@@ -43,6 +43,13 @@ jobs:
             -I"$headers" -framework AppKit -framework AVFoundation -framework AVKit -framework CoreMedia -framework CoreVideo \
             tests/native-mac-player/native-player-probe.mm -o .cache/native-player-probe/player.node
           NATIVE_PLAYER_PROBE="$PWD/.cache/native-player-probe/player.node" pnpm exec electron tests/native-mac-player/electron-avplayer-probe.cjs
+      - name: Probe partial WKWebView interceptor with offline loopback fixtures
+        run: |
+          set -euo pipefail
+          headers=$(node -p "require('path').join(require('path').dirname(process.execPath), '../include/node')")
+          xcrun clang++ -std=c++17 -fobjc-arc -bundle -undefined dynamic_lookup -DNODE_GYP_MODULE_NAME=mactube_webkit_probe -DMACTUBE_WEBKIT_TEST=1 \
+            -I"$headers" -framework AppKit -framework WebKit src/native/mactube-webkit-probe.mm -o .cache/native-player-probe/webkit.node
+          NATIVE_WEBKIT_PROBE="$PWD/.cache/native-player-probe/webkit.node" pnpm exec electron tests/native-mac-player/electron-webkit-extractor-probe.cjs
       - name: Compile and smoke-test experimental native addon for both Mac architectures
         run: |
           set -euo pipefail

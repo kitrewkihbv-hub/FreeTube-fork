@@ -1,0 +1,92 @@
+// Experimental partial WebKit player-response interceptor, inspired by the
+// SmartTubeIOS extractor (GPL-3.0, revision 6bd85d39ab9458b3dc2582597dc7ed10c2fd8dce).
+// Does not implement its n-solver, token capture, proxy, account or fallbacks.
+// Injected only into the main frame, at document start. Native code must still
+// independently validate the frame, video and URL; the page is not trusted.
+static const char kWebKitHlsInterceptor[] = R"MACTUBE_JS(
+(() => {
+  'use strict'
+  const maxBytes = 2 * 1024 * 1024
+  let sent = false
+  const pageId = () => {
+    try { return new URL(location.href).searchParams.get('v') } catch { return null }
+  }
+  const isPlayer = input => {
+    try {
+      const value = typeof input === 'string' ? input : input && (input.url || input.href)
+      const url = new URL(value, location.href)
+      const youtube = url.protocol === 'https:' &&
+        (url.hostname === 'www.youtube.com' || url.hostname === 'youtubei.googleapis.com') && !url.port
+      // Only reachable in the test-only addon, which itself restricts navigation
+      // to an explicitly selected loopback fixture. Production uses HTTPS above.
+      const local = location.hostname === '127.0.0.1' && url.origin === location.origin
+      return (youtube || local) && url.pathname === '/youtubei/v1/player'
+    } catch { return false }
+  }
+  const trustedHls = value => {
+    try {
+      if (typeof value !== 'string' || value.length > 16000) return false
+      const url = new URL(value)
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port && !url.hash &&
+        (url.hostname === 'googlevideo.com' || url.hostname.endsWith('.googlevideo.com')) &&
+        /^\/api\/manifest\/hls_(playlist|variant)\//.test(url.pathname)
+    } catch { return false }
+  }
+  const inspect = (value, requestedId) => {
+    try {
+      if (sent || !requestedId || pageId() !== requestedId) return
+      const data = typeof value === 'string' ? JSON.parse(value) : value
+      const url = data && data.streamingData && data.streamingData.hlsManifestUrl
+      if (!data || !data.videoDetails || data.videoDetails.videoId !== requestedId || !trustedHls(url)) return
+      sent = true
+      window.webkit.messageHandlers.mactubeHls.postMessage({ videoId: requestedId, manifestUrl: url })
+    } catch { /* malformed or unavailable response */ }
+  }
+  const originalOpen = XMLHttpRequest.prototype.open
+  const originalSend = XMLHttpRequest.prototype.send
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__mactubePlayer = isPlayer(url)
+    this.__mactubeVideo = this.__mactubePlayer ? pageId() : null
+    return originalOpen.apply(this, arguments)
+  }
+  XMLHttpRequest.prototype.send = function () {
+    if (this.__mactubePlayer) {
+      const requestedId = this.__mactubeVideo
+      this.addEventListener('load', function () {
+        try {
+          if (this.responseType === 'json') inspect(this.response, requestedId)
+          else if ((!this.responseType || this.responseType === 'text') && this.responseText.length <= maxBytes) inspect(this.responseText, requestedId)
+        } catch { /* cross-origin or incompatible response type */ }
+      })
+    }
+    return originalSend.apply(this, arguments)
+  }
+  const originalFetch = window.fetch
+  if (typeof originalFetch === 'function') {
+    window.fetch = function (input) {
+      const requestedId = isPlayer(input) ? pageId() : null
+      const result = originalFetch.apply(this, arguments)
+      if (requestedId) result.then(async response => {
+        const reader = response.clone().body?.getReader()
+        if (!reader) return
+        const chunks = []
+        let total = 0
+        try {
+          while (true) {
+            const part = await reader.read()
+            if (part.done) break
+            total += part.value.byteLength
+            if (total > maxBytes) return
+            chunks.push(part.value)
+          }
+          const decoder = new TextDecoder()
+          const text = chunks.map(chunk => decoder.decode(chunk, { stream: true })).join('') + decoder.decode()
+          inspect(text, requestedId)
+        } finally { reader.cancel().catch(() => {}) }
+      }).catch(() => {})
+      return result
+    }
+  }
+  document.addEventListener('DOMContentLoaded', () => inspect(window.ytInitialPlayerResponse, pageId()))
+})()
+)MACTUBE_JS";
