@@ -13,6 +13,9 @@ on:
       - src/main/nativeYoutubeEmbedExperiment.cjs
       - src/main/nativeEmbedWrapperExperiment.cjs
       - src/main/nativeEmbedSessionExperiment.cjs
+      - src/main/nativeEmbedNetworkPolicyExperiment.cjs
+      - tests/native-embed-network-policy-experiment.cjs
+      - tests/native-mac-player/compile-embed-rules.swift
       - tests/native-embed-session-experiment.cjs
       - tests/native-embed-wrapper-experiment.cjs
       - tests/native-youtube-embed-experiment.cjs
@@ -47,6 +50,10 @@ jobs:
           node tests/native-embed-fixture-contract.cjs
           node tests/native-embed-broker-experiment.cjs
           node tests/native-embed-session-experiment.cjs
+          node tests/native-embed-network-policy-experiment.cjs
+          node -e 'process.stdout.write(JSON.stringify(require("./src/main/nativeEmbedNetworkPolicyExperiment.cjs").createEmbedNetworkRules(12345)))' > "$RUNNER_TEMP/embed-probe/rules.json"
+          xcrun swiftc -framework WebKit tests/native-mac-player/compile-embed-rules.swift -o "$RUNNER_TEMP/embed-probe/compile-rules"
+          "$RUNNER_TEMP/embed-probe/compile-rules" "$RUNNER_TEMP/embed-probe/rules.json"
           node tests/native-embed-wrapper-experiment.cjs
           node tests/native-youtube-embed-experiment.cjs
           NODE_PATH="$RUNNER_TEMP/embed-probe/node_modules" EMBED_NODE_MODULES="$RUNNER_TEMP/embed-probe/node_modules" \
