@@ -8,6 +8,7 @@ const { app, BrowserWindow } = require('electron')
 const native = require(path.resolve(process.env.NATIVE_EMBED_PROBE))
 const bytes = fs.readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
 let fixture, sentinel, win, forbidden = 0, watches = 0, embeds = 0, media = 0, redirects = 0
+const watchCookies = [], embedCookies = []
 const watchdog = setTimeout(() => { console.error('Embedded fixture timed out'); app.exit(1) }, 45000)
 app.on('window-all-closed', () => {})
 async function waitFor(predicate, label) {
@@ -20,11 +21,13 @@ app.whenReady().then(async () => {
   await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
   fixture = http.createServer((req, res) => {
     if (req.url === '/watch') {
-      watches++; res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' })
+      watches++; watchCookies.push(!!req.headers.cookie?.includes('fixture_embed=synthetic'))
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store', 'Set-Cookie': 'fixture_embed=synthetic; Path=/; HttpOnly; SameSite=Lax' })
       res.end('<!doctype html><html><body style="margin:0"><iframe src="/embed" style="border:0;width:320px;height:180px" allow="autoplay"></iframe></body></html>'); return
     }
     if (req.url === '/embed') {
-      embeds++; res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' })
+      embeds++; embedCookies.push(!!req.headers.cookie?.includes('fixture_embed=synthetic'))
+      res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' })
       res.end(`<!doctype html><html><body style="margin:0"><video id="v" muted playsinline controls width="320" height="180" src="/media.mp4"></video><script>
         fetch('/redirect').catch(()=>{});let img=new Image();img.src='http://127.0.0.1:${sentinel.address().port}/blocked';
         const v=document.getElementById('v');let reported=false;
@@ -63,6 +66,15 @@ app.whenReady().then(async () => {
   assert.equal(embeds, 1, 'one embedded player, no source cycling')
   assert(media > 0 && redirects > 0)
   assert.equal(forbidden, 0, 'fixture content rules block other loopback ports and redirects')
+  native.destroy(); assert.equal(native.snapshot(), 'idle')
+  // Each attachment gets a new ephemeral store: a cookie deliberately set by
+  // one synthetic page must not be sent on the next session's first request.
+  native.attach(win.getNativeWindowHandle()); native.setFrame(20, 20, 320, 180)
+  native.start(fixture.address().port)
+  await waitFor(() => native.snapshot() === 'paused', 'second fixture session')
+  assert.deepEqual(watchCookies, [false, false])
+  assert.deepEqual(embedCookies, [true, true], 'within-session cookies are functional but do not carry over')
+  assert.equal(watches, 2); assert.equal(embeds, 2); assert.equal(forbidden, 0)
   native.destroy(); assert.equal(native.snapshot(), 'idle')
   fixture.close(); sentinel.close(); win.destroy(); clearTimeout(watchdog)
   console.log('Offline visible WebKit embedded media, geometry, isolation and cancellation fixture passed')
