@@ -52,7 +52,7 @@ function parseContentRange(value, range) {
   if (!match) return null
   const [start, end, total] = match.slice(1).map(Number)
   if (![start, end, total].every(Number.isSafeInteger) || start !== range.start || end < start || total <= end ||
-      (range.end !== null && end > range.end) || end - start + 1 > MAX_MEDIA) return null
+      (range.end !== null && (end > range.end || (end < range.end && end !== total - 1))) || end - start + 1 > MAX_MEDIA) return null
   return { start, end, total, length: end - start + 1 }
 }
 async function readText(response, limit, signal) {

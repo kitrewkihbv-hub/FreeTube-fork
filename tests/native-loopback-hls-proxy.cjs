@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const http = require('node:http')
-const { createLoopbackHlsProxy, parseRange } = require('../src/main/nativeLoopbackHlsProxy.cjs')
+const { createLoopbackHlsProxy, parseRange, parseContentRange } = require('../src/main/nativeLoopbackHlsProxy.cjs')
 
 const root = 'https://manifest.googlevideo.com/api/manifest/hls_variant/n/abc/master.m3u8'
 const requests = []
@@ -36,6 +36,8 @@ function get(url, headers = {}) {
 const uris = text => [...text.matchAll(/http:\/\/127\.0\.0\.1:[^"\s]+/g)].map(match => match[0])
 async function main() {
   assert.throws(() => createLoopbackHlsProxy({ rootUrl: 'https://evil.test/x', fetch: fakeFetch }))
+  assert.equal(parseContentRange('bytes 0-3/10', parseRange('bytes=0-8')), null)
+  assert.equal(parseContentRange('bytes 0-3/4', parseRange('bytes=0-8')).length, 4)
   const proxy = createLoopbackHlsProxy({ rootUrl: root, mapping: { unsolved: 'abc', solved: 'xyz' }, fetch: fakeFetch })
   const address = await proxy.start()
   const master = await get(address)
@@ -65,6 +67,19 @@ async function main() {
   const redirectUrl = await badRedirect.start()
   assert.equal((await get(redirectUrl)).status, 502)
   badRedirect.stop()
+  let notifyStarted, fetchSignal
+  const started = new Promise(resolve => { notifyStarted = resolve })
+  const hanging = createLoopbackHlsProxy({ rootUrl: root, fetch: (_url, options) => {
+    fetchSignal = options.signal
+    notifyStarted()
+    return new Promise(() => {}) // deliberately ignores abort
+  } })
+  const hangingUrl = await hanging.start()
+  const pending = get(hangingUrl).catch(() => null)
+  await started
+  hanging.stop()
+  assert.equal(fetchSignal.aborted, true)
+  await pending
   console.log('native loopback HLS proxy tests passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })
