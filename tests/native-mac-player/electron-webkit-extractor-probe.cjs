@@ -19,7 +19,7 @@ async function waitUntil(predicate) {
   throw Error('A fixture request did not start')
 }
 async function found(expected, playerId) {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 150; i++) {
     const result = native.snapshot()
     if (result.status === 'found') { assert.equal(result.manifestUrl, expected); if (playerId) assert.equal(result.playerId, playerId); return }
     assert.equal(result.status, 'waiting')
@@ -90,11 +90,22 @@ app.whenReady().then(async () => {
     native.stop()
   }
   assert.throws(() => native.start(id, fixture('fetch'), 'yes'), /Invalid offline fixture/)
+  for (let iteration = 0; iteration < 3; iteration++) {
+    allowedRequests = 0; redirectRequests = 0; deniedRequests = 0
+    native.start(id, fixture('restricted'), true)
+    await found(manifest)
+    await waitUntil(() => allowedRequests > 0 && redirectRequests > 0)
+    await wait(300)
+    assert.equal(deniedRequests, 0, 'restricted fixture blocks other ports and redirects')
+    native.stop()
+  }
+  // Cancellation during rule compilation must not load or overwrite a newer page.
   native.start(id, fixture('restricted'), true)
-  await found(manifest)
-  await waitUntil(() => allowedRequests > 0 && redirectRequests > 0)
-  await wait(300)
-  assert.equal(deniedRequests, 0, 'restricted fixture blocks other ports and redirects')
+  native.stop()
+  native.start(id, fixture('fetch'))
+  await found(manifest, 'deadbeef')
+  await wait(1000)
+  assert.deepEqual(native.snapshot(), { status: 'found', manifestUrl: manifest, playerId: 'deadbeef' })
   native.stop()
   native.start(id, fixture('none'))
   for (let i = 0; i < 100 && native.snapshot().status === 'waiting'; i++) await wait(100)

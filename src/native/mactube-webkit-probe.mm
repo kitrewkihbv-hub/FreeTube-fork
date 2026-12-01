@@ -34,6 +34,9 @@ static bool validManifest(NSString *value) {
 @interface MacTubeWebKitProbe : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
 @property(nonatomic, strong) WKWebView *webView;
 @property(nonatomic, strong) WKWebsiteDataStore *store;
+@property(nonatomic, strong) WKContentRuleListStore *fixtureRuleStore;
+@property(nonatomic, strong) NSURL *fixtureRuleDirectory;
+@property(nonatomic, copy) NSString *fixtureRuleIdentifier;
 @property(nonatomic, copy) NSString *videoId;
 @property(nonatomic, copy) NSString *manifest;
 @property(nonatomic, copy) NSString *playerId;
@@ -66,6 +69,15 @@ static bool validManifest(NSString *value) {
   [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"mactubeHls"];
   self.webView.navigationDelegate = nil;
   self.webView = nil;
+  WKContentRuleListStore *ruleStore = self.fixtureRuleStore;
+  NSURL *ruleDirectory = self.fixtureRuleDirectory;
+  NSString *ruleIdentifier = self.fixtureRuleIdentifier;
+  self.fixtureRuleStore = nil; self.fixtureRuleDirectory = nil; self.fixtureRuleIdentifier = nil;
+  if (ruleStore && ruleIdentifier) {
+    [ruleStore removeContentRuleListForIdentifier:ruleIdentifier completionHandler:^(__unused NSError *error) {
+      [[NSFileManager defaultManager] removeItemAtURL:ruleDirectory error:nil];
+    }];
+  }
   self.videoId = nil;
   self.manifest = nil;
   self.playerId = nil;
@@ -128,13 +140,17 @@ static bool validManifest(NSString *value) {
   }
   [store compileContentRuleListForIdentifier:identifier encodedContentRuleList:json completionHandler:^(WKContentRuleList *list, NSError *compileError) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (self.generation == generation && [self.status isEqualToString:@"waiting"]) {
-        if (compileError || !list) self.status = @"policy-failed";
-        else load(list);
+      if (self.generation == generation && [self.status isEqualToString:@"waiting"] && !compileError && list) {
+        // Keep the compiled list available until the WebView is torn down;
+        // WebKit may open the on-disk rules asynchronously after loadRequest.
+        self.fixtureRuleStore = store; self.fixtureRuleDirectory = directory; self.fixtureRuleIdentifier = identifier;
+        load(list);
+      } else {
+        if (self.generation == generation && [self.status isEqualToString:@"waiting"]) self.status = @"policy-failed";
+        [store removeContentRuleListForIdentifier:identifier completionHandler:^(__unused NSError *removeError) {
+          [[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
+        }];
       }
-      [store removeContentRuleListForIdentifier:identifier completionHandler:^(__unused NSError *removeError) {
-        [[NSFileManager defaultManager] removeItemAtURL:directory error:nil];
-      }];
     });
   }];
   return YES;
