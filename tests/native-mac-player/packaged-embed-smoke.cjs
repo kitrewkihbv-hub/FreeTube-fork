@@ -34,11 +34,24 @@ async function run() {
   await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }) })
   let next = 0
   const pending = new Map()
+  const consoleFlags = new Set()
   socket.addEventListener('message', event => {
     const msg = JSON.parse(event.data)
+    if (msg.method === 'Runtime.consoleAPICalled' || msg.method === 'Runtime.exceptionThrown') {
+      const text = JSON.stringify(msg.params)
+      for (const [pattern, flag] of [
+        [/Unable to load preload/i, 'preload-load-error'],
+        [/Cannot find module.*electron/i, 'electron-module-missing'],
+        [/contextBridge/i, 'context-bridge-error'],
+        [/ReferenceError/i, 'reference-error'],
+        [/TypeError/i, 'type-error'],
+        [/ERR_[A-Z_]+/, 'network-error']
+      ]) if (pattern.test(text)) consoleFlags.add(flag)
+    }
     const handler = pending.get(msg.id)
     if (handler) { pending.delete(msg.id); msg.error ? handler.reject(Error('DevTools command failed')) : handler.resolve(msg.result) }
   })
+  socket.send(JSON.stringify({ id: 99999, method: 'Runtime.enable' }))
   async function evaluate(expression) {
     const id = ++next
     const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }))
@@ -56,9 +69,9 @@ async function run() {
   }
   // Fixed categories only; do not log URLs, user data or unfiltered exceptions.
   if (mode !== 'embed') {
-    const state = await evaluate("JSON.stringify({ bridge: typeof window.ftElectron, method: typeof window.ftElectron?.getNativePlayerMode, ready: document.readyState, appRoot: !!document.querySelector('#app'), errorPage: document.body?.innerText?.includes('ERR_') === true, origin: location.protocol })")
+    const state = await evaluate("JSON.stringify({ bridge: typeof window.ftElectron, method: typeof window.ftElectron?.getNativePlayerMode, ready: document.readyState, appRoot: !!document.querySelector('#app'), appChildren: document.querySelector('#app')?.childElementCount, scripts: document.scripts.length, errorPage: document.body?.innerText?.includes('ERR_') === true, origin: location.protocol })")
     const safeMode = typeof mode === 'string' && /^[a-z-]{1,30}$/.test(mode) ? mode : String(mode === null ? 'null' : typeof mode)
-    throw Error(`Packaged embed availability: ${safeMode}; renderer=${state}`)
+    throw Error(`Packaged embed availability: ${safeMode}; renderer=${state}; flags=${Array.from(consoleFlags).join(',') || 'none'}`)
   }
   const result = await evaluate("window.ftElectron.startNativeEmbed('invalid', {x: 10, y: 10, width: 320, height: 180}, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')")
   assert.equal(result?.status, 'invalid-input', 'Packaged IPC reaches the guarded embed broker')
