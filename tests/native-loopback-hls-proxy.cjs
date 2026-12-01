@@ -96,6 +96,18 @@ async function main() {
   hanging.stop()
   assert.equal(fetchSignal.aborted, true)
   await pending
+  let streamPulled, bodyCancelled = false
+  const pulled = new Promise(resolve => { streamPulled = resolve })
+  const stalled = createLoopbackHlsProxy({ rootUrl: root, fetch: async () => new Response(new ReadableStream({
+    pull() { streamPulled(); return new Promise(() => {}) },
+    cancel() { bodyCancelled = true }
+  }, { highWaterMark: 0 })) })
+  const stalledUrl = await stalled.start()
+  const stalledRequest = get(stalledUrl).catch(() => null)
+  await pulled
+  stalled.stop()
+  await stalledRequest
+  assert.equal(bodyCancelled, true, 'stalled playlist body is cancelled on shutdown')
   console.log('native loopback HLS proxy tests passed')
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

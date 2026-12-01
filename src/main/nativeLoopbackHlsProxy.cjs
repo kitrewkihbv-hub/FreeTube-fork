@@ -60,6 +60,8 @@ async function readText(response, limit, signal) {
   if (!reader) throw Error('invalid response')
   const chunks = []
   let length = 0
+  const cancel = () => { try { reader.cancel().catch(() => {}) } catch { /* best effort */ } }
+  signal.addEventListener('abort', cancel, { once: true })
   try {
     while (true) {
       if (signal.aborted) throw Error('cancelled')
@@ -74,7 +76,8 @@ async function readText(response, limit, signal) {
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } finally {
-    try { reader.cancel().catch(() => {}) } catch { /* best effort */ }
+    signal.removeEventListener('abort', cancel)
+    cancel()
     reader.releaseLock()
   }
 }
