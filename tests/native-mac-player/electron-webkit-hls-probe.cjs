@@ -13,6 +13,7 @@ const { createSandboxedHlsSolver } = require('../../src/main/nativeHlsSolverSand
 const webkit = require(path.resolve(process.env.NATIVE_WEBKIT_PROBE))
 const native = require(path.resolve(process.env.NATIVE_PLAYER_PROBE))
 const bytes = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/video.mp4'))
+const audioBytes = readFileSync(path.resolve(__dirname, '../fixtures/synthetic-playback/audio.mp4'))
 const id = 'abcdefghijk'
 const fakeManifest = 'https://manifest.googlevideo.com/api/manifest/hls_playlist/synthetic?signature=fake'
 const solverDir = path.resolve(__dirname, '../../src/renderer/helpers/player/tv-solver')
@@ -28,14 +29,16 @@ async function waitFor(fn, label) {
 }
 app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
-  let playerRequests = 0, playlistRequests = 0, variantRequests = 0, mediaRequests = 0
+  let playerRequests = 0, playlistRequests = 0, variantRequests = 0, mediaRequests = 0, audioPlaylistRequests = 0, audioRequests = 0
   let leakedCredentials = 0, sentinelRequests = 0, slowRequests = 0, slowClosed = 0
-  fixtureCounts = () => ({ playerRequests, playlistRequests, variantRequests, mediaRequests, leakedCredentials, sentinelRequests, slowRequests, slowClosed })
+  fixtureCounts = () => ({ playerRequests, playlistRequests, variantRequests, mediaRequests, audioPlaylistRequests, audioRequests, leakedCredentials, sentinelRequests, slowRequests, slowClosed })
   sentinel = createServer((_req, res) => { sentinelRequests++; res.writeHead(200); res.end('unexpected') })
   await new Promise(resolve => sentinel.listen(0, '127.0.0.1', resolve))
   const blocked = `http://127.0.0.1:${sentinel.address().port}/stolen`
-  const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=320x180\n/n/abcdef/variant.m3u8\n'
-  const variant = `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="/n/abcdef/media.mp4",BYTERANGE="791@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${bytes.length - 791}@791\n/n/abcdef/media.mp4\n#EXT-X-ENDLIST\n`
+  const master = '#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Synthetic",DEFAULT=YES,AUTOSELECT=YES,URI="/n/abcdef/audio.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=160x90,CODECS="avc1.42c00b,mp4a.40.2",AUDIO="audio"\n/n/abcdef/variant.m3u8\n'
+  const mediaPlaylist = (file, data, initLength) => `#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:30\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI="/n/abcdef/${file}",BYTERANGE="${initLength}@0"\n#EXTINF:30.000,\n#EXT-X-BYTERANGE:${data.length - initLength}@${initLength}\n/n/abcdef/${file}\n#EXT-X-ENDLIST\n`
+  const variant = mediaPlaylist('media.mp4', bytes, 791)
+  const audioVariant = mediaPlaylist('audio.mp4', audioBytes, 728)
   server = createServer((req, res) => {
     if (req.headers.cookie || req.headers.authorization) leakedCredentials++
     const u = new URL(req.url, 'http://127.0.0.1')
@@ -59,16 +62,20 @@ app.whenReady().then(async () => {
       else if (mode === 'evil-attribute') res.end(`#EXTM3U\n#EXT-X-MAP:URI="${blocked}"\n#EXTINF:1,\n/n/abc/media.mp4\n`)
       else if (mode === 'oversized') res.end('#EXTM3U\n' + '#'.repeat(1024 * 1024 + 1))
       else res.end(process.env.HLS_FIXTURE_SINGLE === '1' ? variant : master)
-    } else if (u.pathname === '/n/fedcba/variant.m3u8') {
-      variantRequests++; res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(variant)
-    } else if (u.pathname === '/n/fedcba/media.mp4') {
-      mediaRequests++
+    } else if (u.pathname === '/n/fedcba/variant.m3u8' || u.pathname === '/n/fedcba/audio.m3u8') {
+      const audio = u.pathname.endsWith('/audio.m3u8')
+      if (audio) audioPlaylistRequests++; else variantRequests++
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' }); res.end(audio ? audioVariant : variant)
+    } else if (u.pathname === '/n/fedcba/media.mp4' || u.pathname === '/n/fedcba/audio.mp4') {
+      const audio = u.pathname.endsWith('/audio.mp4')
+      const data = audio ? audioBytes : bytes
+      if (audio) audioRequests++; else mediaRequests++
       const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/)
       const start = range ? Number(range[1]) : 0
-      const end = range && range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1
-      if (start > end || start >= bytes.length) { res.writeHead(416); res.end(); return }
-      res.writeHead(range ? 206 : 200, { 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, ...(range ? { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` } : {}) })
-      res.end(bytes.subarray(start, end + 1))
+      const end = range && range[2] ? Math.min(Number(range[2]), data.length - 1) : data.length - 1
+      if (start > end || start >= data.length) { res.writeHead(416); res.end(); return }
+      res.writeHead(range ? 206 : 200, { 'Content-Type': audio ? 'audio/mp4' : 'video/mp4', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, ...(range ? { 'Content-Range': `bytes ${start}-${end}/${data.length}` } : {}) })
+      res.end(data.subarray(start, end + 1))
     } else { res.writeHead(404); res.end() }
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -123,6 +130,7 @@ app.whenReady().then(async () => {
   await waitFor(() => native.snapshot().seconds > 12.25, 'seek')
   native.pause(); await waitFor(() => native.snapshot().rate === 0, 'pause')
   assert.ok(playlistRequests > 0 && (process.env.HLS_FIXTURE_SINGLE === '1' || variantRequests > 0) && mediaRequests > 0, 'fixture playlists and media used the solved n')
+  if (process.env.HLS_FIXTURE_SINGLE !== '1') await waitFor(() => audioPlaylistRequests > 0 && audioRequests > 0, 'separate audio requested')
   assert.equal(leakedCredentials, 0)
   const malicious = fakePlayer.replace("this.v.n=this.v.n.split('').reverse().join('')", `fetch(${JSON.stringify(blocked)}).catch(()=>{});this.v.n=typeof process==='undefined'&&typeof fetch==='function'?this.v.n.split('').reverse().join(''):'bad'`)
   const hostileResult = await solveHlsN({ master, masterUrl: fakeManifest, playerScript: malicious, solve: sandboxSolver.solve })
